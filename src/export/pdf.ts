@@ -2,7 +2,7 @@
 // El rayado SIEMPRE sale en negro puro (0,0,0), con el grosor de "Ajustes > Papel".
 // Los trazos se guardan como vectores: el PDF se ve nítido a cualquier tamaño.
 
-import { PDFDocument, StandardFonts, rgb, LineCapStyle } from 'pdf-lib';
+import { BlendMode, PDFDocument, StandardFonts, rgb, LineCapStyle } from 'pdf-lib';
 import type { Page, PaperSettings } from '../data/types';
 import { strokeOutline } from '../editor/geometry';
 import { templateGeometry } from '../editor/templates';
@@ -28,12 +28,16 @@ export async function pagesToPdf(pages: Page[], opts: PdfOptions): Promise<Blob>
   doc.setCreator('Oponotes');
   doc.setProducer('Oponotes');
   const font = await doc.embedFont(StandardFonts.Helvetica);
+  const bold = await doc.embedFont(StandardFonts.HelveticaBold);
   const black = rgb(0, 0, 0);
 
   pages.forEach((page, i) => {
     const W = page.widthMm * MM;
     const H = page.heightMm * MM;
     const pdfPage = doc.addPage([W, H]);
+    if (opts.paper.printPaperColor && page.paperColor && page.paperColor.toUpperCase() !== '#FFFFFF') {
+      pdfPage.drawRectangle({ x: 0, y: 0, width: W, height: H, color: hexToRgb(page.paperColor) });
+    }
     const g = templateGeometry(page.template, opts.paper, page.widthMm, page.heightMm);
     for (const [x1, y1, x2, y2, rel] of g.lines) {
       pdfPage.drawLine({
@@ -47,10 +51,21 @@ export async function pagesToPdf(pages: Page[], opts: PdfOptions): Promise<Blob>
     for (const [x, y] of g.dots) {
       pdfPage.drawCircle({ x: x * MM, y: H - y * MM, size: 0.3 * MM, color: black });
     }
+    for (const [x, y, t, size, isBold] of g.texts) {
+      pdfPage.drawText(winAnsi(t), { x: x * MM, y: H - y * MM, size: size * MM, font: isBold ? bold : font, color: black });
+    }
     for (const s of page.strokes) {
-      const path = strokeOutline(s.pts, s.width);
+      const path = strokeOutline(s.pts, s.width, s.tool, s.sens);
       if (!path) continue;
-      pdfPage.drawSvgPath(path, { x: 0, y: H, scale: MM, color: hexToRgb(s.color), borderWidth: 0 });
+      pdfPage.drawSvgPath(path, {
+        x: 0,
+        y: H,
+        scale: MM,
+        color: hexToRgb(s.color),
+        borderWidth: 0,
+        opacity: s.opacity ?? 1,
+        blendMode: s.tool === 'highlighter' ? BlendMode.Multiply : undefined,
+      });
     }
     if (opts.paper.printPageNumber) {
       const label = String(opts.numbers[i] ?? i + 1);
@@ -68,6 +83,11 @@ export async function pagesToPdf(pages: Page[], opts: PdfOptions): Promise<Blob>
 
   const bytes = await doc.save();
   return new Blob([bytes as BlobPart], { type: 'application/pdf' });
+}
+
+/** Las fuentes estándar del PDF solo admiten caracteres de Europa occidental (incluye á, ñ, ü...). */
+function winAnsi(t: string) {
+  return t.replace(/[^\x20-\x7E\u00A0-\u00FF]/g, '-');
 }
 
 /** Interpreta "3-7, 10" como lista de índices (empezando en 0). */
