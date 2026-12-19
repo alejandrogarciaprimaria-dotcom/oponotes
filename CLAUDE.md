@@ -122,6 +122,9 @@ Ejemplo hecho en v0.3: las capas (`Page.layers`) y los objetos (`Page.objects`).
   actualizar la app instalada y habría que desinstalarla, lo que borra los datos.
 - `base: './'` en Vite sirve tanto para Pages como para el APK. Rutas con `#`.
 - La carpeta `android/` no se sube a git: el workflow la genera con `npx cap add android`.
+- El workflow desactiva `minifyEnabled` (R8): con él la app se cerraba al abrirse porque quitaba
+  clases que ML Kit carga por reflexión. Antes de publicar, el APK se abre en un emulador
+  Android (API 34); si se cierra, no se publica.
 - En el APK no hay descargas del navegador: `platform/files.ts` guarda en caché y abre Compartir.
 
 ## Latencia del lápiz (v0.2)
