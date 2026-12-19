@@ -6,6 +6,22 @@ import { Capacitor } from '@capacitor/core';
 
 export const isNative = () => Capacitor.isNativePlatform();
 
+/**
+ * Nombre de archivo seguro: sin tildes ni símbolos (algunos navegadores descartan
+ * el nombre si los lleva). «Tema 5 · Evaluación» -> «Tema 5 - Evaluacion».
+ */
+export function safeFileName(s: string, max = 80): string {
+  return (
+    s
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^A-Za-z0-9 _-]+/g, '-')
+      .replace(/-+/g, '-')
+      .replace(/^[-\s]+|[-\s]+$/g, '')
+      .slice(0, max) || 'cuaderno'
+  );
+}
+
 export async function saveFile(blob: Blob, filename: string): Promise<void> {
   if (isNative()) {
     const { Filesystem, Directory } = await import('@capacitor/filesystem');

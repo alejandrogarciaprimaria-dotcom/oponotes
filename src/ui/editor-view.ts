@@ -18,7 +18,7 @@ import { PointerRouter, type InputPoint, type StrokeMode } from '../editor/input
 import { PageView } from '../editor/page-view';
 import { drawLiveSegment, drawStrokes, drawTemplate } from '../editor/render';
 import { TEMPLATE_NAMES, TEMPLATE_ORDER } from '../editor/templates';
-import { saveFile } from '../platform/files';
+import { safeFileName, saveFile } from '../platform/files';
 import { confirmDialog, h, iconButton, openDialog, popupMenu, promptDialog, toast } from './dom';
 import { icon } from './icons';
 import { coverEl } from './library';
@@ -319,7 +319,7 @@ export async function renderEditor(root: HTMLElement, [id]: string[]) {
   }
 
   // ---------- Escritura y borrado ----------
-  let active: { view: PageView; mode: StrokeMode; stroke?: Stroke; change?: Change; drawn: number } | null = null;
+  let active: { view: PageView; mode: StrokeMode; stroke?: Stroke; change?: Change; drawn: number; last?: [number, number] } | null = null;
   let eraseRaf = 0;
 
   function eraseAt(view: PageView, change: Change, x: number, y: number, partial: boolean) {
@@ -383,7 +383,7 @@ export async function renderEditor(root: HTMLElement, [id]: string[]) {
           active.drawn = 1;
         } else {
           const change: Change = { pageId: view.page.id, removed: [], added: [] };
-          active = { view, mode, change, drawn: 0 };
+          active = { view, mode, change, drawn: 0, last: [x, y] };
           showRing(p, view);
           eraseAt(view, change, x, y, mode === 'erasePartial');
         }
@@ -405,9 +405,16 @@ export async function renderEditor(root: HTMLElement, [id]: string[]) {
             active.drawn = s.pts.length / 3;
           }
         } else {
+          // Rellena el camino entre puntos para no dejar huecos si el lápiz va rápido.
+          const step = Math.max(0.3, settings.eraserSize / 4);
           for (const p of points) {
             const [x, y] = view.toMm(p.clientX, p.clientY);
-            eraseAt(view, active.change!, x, y, active.mode === 'erasePartial');
+            const [lx, ly] = active.last ?? [x, y];
+            const n = Math.max(1, Math.ceil(Math.hypot(x - lx, y - ly) / step));
+            for (let k = 1; k <= n; k++) {
+              eraseAt(view, active.change!, lx + ((x - lx) * k) / n, ly + ((y - ly) * k) / n, active.mode === 'erasePartial');
+            }
+            active.last = [x, y];
           }
           showRing(points[points.length - 1], view);
         }
@@ -649,7 +656,7 @@ export async function renderEditor(root: HTMLElement, [id]: string[]) {
     toast('Preparando el PDF…');
     try {
       const blob = await pagesToPdf(idx.map((i) => pages[i]), { title: nb.title, paper: paper(), numbers: idx.map((i) => i + 1) });
-      await saveFile(blob, `${safeName(nb.title)}.pdf`);
+      await saveFile(blob, `${safeFileName(nb.title)}.pdf`);
     } catch (e) {
       toast('No se pudo crear el PDF: ' + (e as Error).message, 6000);
     }
@@ -785,4 +792,3 @@ export async function renderEditor(root: HTMLElement, [id]: string[]) {
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 const round3 = (n: number) => Math.round(n * 1000) / 1000;
-const safeName = (s: string) => s.replace(/[\\/:*?"<>|]/g, '').trim() || 'cuaderno';

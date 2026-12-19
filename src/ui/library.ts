@@ -161,7 +161,7 @@ export async function doBackup() {
   const s = await repo.getSettings();
   s.lastBackupAt = Date.now();
   await repo.saveSettings(s);
-  toast(`Copia creada: ${data.notebooks.length} cuadernos`);
+  toast(`Copia creada: ${data.notebooks.length} ${data.notebooks.length === 1 ? "cuaderno" : "cuadernos"}`);
   if (location.hash === '' || location.hash === '#/') go('#/', true);
 }
 
@@ -185,7 +185,7 @@ async function doImport() {
       );
     }
     const r = await importBackup(text, { restoreSettings });
-    toast(`Importados ${r.notebooks} cuadernos (${r.pages} caras)${r.copies ? `; ${r.copies} ya existían y se añadieron como copia` : ''}`, 4500);
+    toast(`Importado${r.notebooks === 1 ? "" : "s"} ${r.notebooks} ${r.notebooks === 1 ? "cuaderno" : "cuadernos"} (${r.pages} caras)${r.copies ? `; ${r.copies} ya existían y se añadieron como copia` : ''}`, 4500);
     go('#/', true);
   } catch (e) {
     toast((e as Error).message, 5000);

@@ -3,6 +3,7 @@
 
 import * as db from './db';
 import { migrateNotebook, migratePage, migrateSettings } from './migrations';
+import { safeFileName } from '../platform/files';
 import { getPages, getSettings, listNotebooks, saveSettings } from './repo';
 import { SCHEMA_VERSION, uid, type Notebook, type Page } from './types';
 
@@ -39,8 +40,7 @@ export async function buildBackup(notebookId?: string): Promise<BackupFile> {
 export function backupFileName(kind: 'library' | 'notebook', title?: string): string {
   const d = new Date();
   const date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-  const safe = (title ?? '').replace(/[^\p{L}\p{N} _-]/gu, '').trim().slice(0, 40);
-  return kind === 'library' ? `oponotes-copia-${date}.oponotes` : `oponotes-${safe || 'cuaderno'}-${date}.oponotes`;
+  return kind === 'library' ? `oponotes-copia-${date}.oponotes` : `oponotes-${safeFileName(title ?? '', 40)}-${date}.oponotes`;
 }
 
 export interface ImportResult {
