@@ -32,36 +32,48 @@ Playwright viene preinstalado en el entorno de desarrollo. Los scripts lo cargan
 ## Arquitectura
 ```
 src/
-  main.ts               rutas + service worker (modo sin conexión)
+  main.ts               rutas + service worker (modo sin conexión) + tema
   data/                 MODELO Y GUARDADO (sin interfaz)
-    types.ts            tipos, SCHEMA_VERSION, valores por defecto (medidas en mm)
+    types.ts            tipos, SCHEMA_VERSION (3), valores por defecto (medidas en mm)
     migrations.ts       migraciones por registro (campo `v`)
-    db.ts               IndexedDB: DB_VERSION y cambios de estructura (almacenes e índices)
-    repo.ts             API para la interfaz: cuadernos, caras, ajustes, papelera
-    backup.ts           copia .oponotes (JSON con `format` y `schema`), importar sin sobrescribir
+    db.ts               IndexedDB (DB_VERSION 3): notebooks, pages, settings, assets, recordings
+    repo.ts             API para la interfaz: cuadernos, caras, recursos, grabaciones, papelera
+    backup.ts           copia .oponotes = ZIP (formato 2) con JSON + recursos; importar copia/fusión
   editor/               MOTOR DE DIBUJO (sin DOM de la app)
-    geometry.ts         contorno del trazo (el mismo en pantalla y en PDF), borrado, impactos
+    geometry.ts         contorno del trazo (igual en pantalla y en PDF), borrado, impactos
     templates.ts        plantillas de papel como líneas y puntos en mm
-    render.ts           dibujo en canvas (plantilla, trazos, tramo en vivo)
-    page-view.ts        una cara en pantalla: canvas de baja latencia, montado solo si es visible
+    render.ts           drawPage = plantilla (+ fondo PDF) + capas (trazos y objetos) + cintas
+    page-view.ts        una cara en pantalla, en teselas de 512 px, solo lo visible
     input.ts            lápiz y dedo: rechazo de la palma, botón del lápiz, dos dedos
-    history.ts          deshacer y rehacer (cambios = trazos quitados y añadidos)
-  export/pdf.ts         PDF A4 vectorial con pdf-lib (se carga solo al exportar)
-  platform/files.ts     guardar y abrir archivos: descarga en web, menú Compartir en el APK
-  ui/                   PANTALLAS
-    router.ts           rutas #/, #/recientes, #/favoritos, #/carpeta/:id, #/etiqueta/:nombre,
-                        #/papelera, #/ajustes, #/latencia, #/cuaderno/:id
-    library.ts          biblioteca con barra lateral (carpetas, etiquetas), tarjetas, papelera, copias
-    new-notebook.ts     diálogo de cuaderno nuevo (portada, tamaño, orientación, color, plantilla)
-    template-picker.ts  galería de plantillas con miniaturas y categorías
-    editor-view.ts      editor: barra de dos filas (arriba: cuaderno; abajo: herramientas), plumas,
-                        paleta, grosores, caras, contador, zoom con dos dedos, panel de caras, exportar
-    settings-view.ts    ajustes: papel, lápiz, copias, almacenamiento
-    latency-view.ts     prueba de fluidez del lápiz y detector del botón del lápiz
-    dom.ts, icons.ts    utilidades de interfaz e iconos propios (SVG)
-  styles/app.css        identidad visual: tinta #1F3A5F, papel #F6F1E7, terracota #C4603F
-tests/unit/             tests de datos, migraciones, geometría
-tests/e2e.mjs           prueba de punta a punta con lápiz simulado (CDP pointerType 'pen')
+    history.ts          deshacer/rehacer: trazos, objetos y cambios de capa (meta)
+    shapes.ts           13 figuras, reconocimiento de formas (enderezar), garabato
+    textlayout.ts       ajuste de texto en cajas y celdas
+    assets.ts, pdfdoc.ts imágenes y páginas de PDF en caché (pdfjs, se carga bajo demanda)
+    stickers.ts         pegatinas propias en SVG
+  export/pdf.ts         PDF (pdf-lib), PNG y JPEG; rangos de caras
+  platform/
+    files.ts            guardar y abrir archivos (descarga en web, Compartir en el APK)
+    ink.ts              puente con el plugin nativo OpoNative (escritura a texto, token de Drive)
+    drive.ts            copia y sincronización con Google Drive (drive.file)
+  ui/
+    router.ts, dom.ts, icons.ts
+    library.ts          biblioteca, búsqueda por contenido, importar, copias
+    new-notebook.ts     cuaderno nuevo (caras o lienzo infinito)
+    template-picker.ts  galería de plantillas
+    importers.ts        importar PDF, imágenes, ayuda para páginas web
+    stats-view.ts       estadísticas, objetivo diario y racha (#/estadisticas)
+    settings-view.ts    ajustes (papel, lápiz, herramientas, apariencia, Drive, escritura a texto)
+    latency-view.ts     prueba de fluidez y del botón del lápiz
+    editor-view.ts      editor: barra, popovers de herramientas, caras, zoom, modos, lienzo
+    editor/             MÓDULOS DEL EDITOR (comparten el contexto `Ed` de ctx.ts)
+      tools.ts          gestos de cada herramienta: tinta, goma, lazo, figura, cinta, láser, texto
+      selection.ts      selección del lazo: mover, escalar, copiar, pegar, barra de acciones
+      objects-ui.ts     texto, tablas, imágenes, pegatinas
+      layers-panel.ts   panel de capas
+      ruler.ts, magnifier.ts, timer.ts, audio.ts, export-dialog.ts
+native/android/         plugin Java OpoNative (ML Kit Digital Ink + autorización de Drive)
+tests/unit/             tests de datos, migraciones, geometría, herramientas
+tests/e2e.mjs           prueba completa con lápiz simulado (CDP pointerType 'pen')
 ```
 
 ### Datos
@@ -80,7 +92,7 @@ tests/e2e.mjs           prueba de punta a punta con lápiz simulado (CDP pointer
 3. Si hacen falta almacenes o índices nuevos: sube `DB_VERSION` en `db.ts` y añade `upgrades[n]`.
 4. Añade un test en `tests/unit/migrations.test.ts` con un registro del formato antiguo.
 Las migraciones se aplican al leer (y se reescribe el registro) y al importar copias.
-Ejemplo previsto para la fase 2: `Page.strokes` pasará a `Page.layers[0].strokes`.
+Ejemplo hecho en v0.3: las capas (`Page.layers`) y los objetos (`Page.objects`).
 
 ## Cómo añadir funciones
 - **Plantilla de papel:** una entrada en `TEMPLATES` (editor/templates.ts) con id, nombre,
@@ -88,10 +100,15 @@ Ejemplo previsto para la fase 2: `Page.strokes` pasará a `Page.layers[0].stroke
   miniaturas y PDF la recogen solas. Las líneas por defecto son negras (regla de impresión).
 - **Tipo de pluma:** `ToolKind`, `TOOL_NAMES`, `TOOL_WIDTHS` (types.ts) y su forma en `widthAt()`
   (geometry.ts); su icono en `penIcon()` (icons.ts).
-- **Herramienta nueva:** el modo del gesto va en `StrokeMode` (input.ts); su lógica en
-  `start/move/end` de `PointerRouter` dentro de `editor-view.ts`, y su botón en la barra.
-  Todo cambio de trazos debe pasar por `history.push({pageId, removed, added})` y `markDirty`.
-  Conviene sacar el editor a `editor/tools/*.ts` cuando haya más de tres herramientas.
+- **Herramienta nueva:** añade su id a `ToolbarItem` y `TOOLBAR_NAMES` (types.ts), su gesto en
+  `start/move/end/cancel` de `ui/editor/tools.ts` y su botón/popover en `editor-view.ts`.
+  Los módulos reciben el contexto `Ed` (ui/editor/ctx.ts). Todo cambio pasa por `history.push`
+  y `ed.markDirty(page)`. Los elementos con clase `.no-ink` no reciben tinta.
+- **Objeto nuevo en la página:** amplía la unión `Obj` (types.ts), dibújalo en `render.ts`,
+  edítalo en `objects-ui.ts` y añádelo a la exportación PDF.
+- **Función nativa (solo APK):** método en `native/android/OpoNativePlugin.java` y su firma en
+  `platform/ink.ts`. Las dependencias y permisos de Android se añaden en el paso «Funciones
+  nativas» del workflow (la carpeta `android/` se genera allí). Solo compila en CI.
 - **Pantalla nueva:** función `render(root, params)` en `ui/` y `route()` en `main.ts`.
   Para limpiar al salir, usa `onLeave()`.
 - **Ajuste nuevo:** campo en `AppSettings` + valor en `DEFAULT_SETTINGS` + paso de migración de
@@ -134,9 +151,18 @@ Ejemplo previsto para la fase 2: `Page.strokes` pasará a `Page.layers[0].stroke
   con barra lateral, 28 plantillas en galería, 5 tipos de pluma (bolígrafo, estilográfica, lápiz,
   rotulador, resaltador) con caja de plumas, paleta de 10 colores, ajustes de pluma, zoom con dos
   dedos, botón del lápiz que alterna pluma y goma, menos retraso y detector del botón.
-- Fase 2 (resto): capas, lazo, formas y enderezado, texto, imágenes, tablas, lienzo infinito,
-  decisión web/APK/Kotlin.
-- Fase 3: PDF e imágenes para anotar, tablas, regla, lupa, cinta, láser, plantillas y pegatinas,
-  carpetas, etiquetas y búsqueda.
-- Fase 4: estadísticas, modos de lectura y presentación, audio, reconocimiento de escritura,
-  Google Drive, sincronización.
+- v0.3 (hecha, pendiente de probar en la tablet): datos v3 con capas y objetos, lazo, 13 figuras
+  y enderezado, garabato, texto, tablas, imágenes, pegatinas, cinta, regla, lupa, láser, capas,
+  lienzo infinito, importar PDF e imágenes, búsqueda por contenido, exportar PNG/JPEG, copia ZIP,
+  estadísticas, modos (lectura, presentación, confort, inversión, oscuro), temporizador, audio
+  sincronizado, escritura a texto (ML Kit, APK), Google Drive, barra personalizable.
+- Pendiente: decidir web/APK/Kotlin con la medida de latencia real; Drive necesita que el usuario
+  cree su cliente OAuth (pasos en el README).
+
+## Google Drive
+- Ámbito `drive.file`: solo ve lo que crea. Un archivo `Oponotes-biblioteca.oponotes` en la
+  carpeta «Oponotes». Sincronizar = descargar, fusionar (`importBackup` modo `merge`, gana el
+  `updatedAt` más reciente), subir. Automático cada 20 min al abrir la biblioteca si está activado.
+- APK: token con `Identity.getAuthorizationClient` (necesita cliente OAuth Android con el paquete
+  `app.oponotes.notas` y el SHA-1 de la firma). Web: Google Identity Services con
+  `settings.drive.clientId`.
