@@ -78,6 +78,10 @@ jobs:
           sed -i '/^dependencies {/a\    implementation "com.google.mlkit:digital-ink-recognition:18.1.0"\n    implementation "com.google.android.gms:play-services-auth:21.3.0"' android/app/build.gradle
           MAN=android/app/src/main/AndroidManifest.xml
           grep -q RECORD_AUDIO "$MAN" || sed -i 's#</manifest>#    <uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />\n</manifest>#' "$MAN"
+          # Sin reducción de código (R8): quita clases que ML Kit y Capacitor cargan por reflexión
+          # (con ella la app se cerraba al abrirse: WorkDatabase de WorkManager).
+          sed -i 's/minifyEnabled true/minifyEnabled false/' android/app/build.gradle
+          ! grep -n "minifyEnabled true" android/app/build.gradle
           grep -n "mlkit\|play-services-auth" android/app/build.gradle
           grep -n "RECORD_AUDIO" "$MAN"
       - name: Icono y número de versión
@@ -111,6 +115,28 @@ jobs:
         with:
           name: Oponotes-apk
           path: Oponotes.apk
+      - name: Activar KVM para el emulador
+        if: env.SKIP != '1'
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Probar que el APK abre (emulador Android)
+        if: env.SKIP != '1'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: |
+            adb install -r Oponotes.apk
+            adb logcat -c
+            adb shell monkey -p app.oponotes.notas -c android.intent.category.LAUNCHER 1
+            sleep 30
+            adb logcat -d -b crash | tee crash.txt
+            adb logcat -d | grep -E "Capacitor|chromium" | tail -40 || true
+            ! grep -q "FATAL EXCEPTION" crash.txt
+            adb shell pidof app.oponotes.notas
       - name: Publicar en Releases
         if: env.SKIP != '1'
         run: |
