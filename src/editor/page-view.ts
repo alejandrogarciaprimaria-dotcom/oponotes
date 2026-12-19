@@ -3,7 +3,7 @@
 // en modo "baja latencia" (desynchronized).
 
 import type { Page, PaperSettings } from '../data/types';
-import { drawStrokes, drawTemplate } from './render';
+import { drawStrokes, drawTemplate, type Clip } from './render';
 
 const MAX_CANVAS_PIXELS = 8_000_000;
 
@@ -64,6 +64,9 @@ export class PageView {
     this.canvas.remove();
     this.canvas = null;
     this.ctx = null;
+    this.overlay?.remove();
+    this.overlay = null;
+    this.overlayCtx = null;
   }
 
   private sizeCanvas() {
@@ -86,9 +89,63 @@ export class PageView {
     drawStrokes(this.ctx, this.page.strokes, this.scale, false);
   }
 
+  /** Redibuja solo una zona (mm). Se usa para borrar la "predicción" del trazo. */
+  restore(clip: Clip) {
+    if (!this.ctx || !clip) return;
+    const c = this.ctx;
+    const k = this.scale;
+    c.save();
+    c.beginPath();
+    c.rect(clip[0] * k, clip[1] * k, (clip[2] - clip[0]) * k, (clip[3] - clip[1]) * k);
+    c.clip();
+    drawTemplate(c, this.page, this.paper(), k, { clip });
+    drawStrokes(c, this.page.strokes, k, false, clip);
+    c.restore();
+  }
+
+  /**
+   * Capa transparente encima de la cara para el trazo en curso de plumas con
+   * transparencia (resaltador, lápiz...). Se le aplica la opacidad de golpe.
+   */
+  overlay: HTMLCanvasElement | null = null;
+  overlayCtx: CanvasRenderingContext2D | null = null;
+  showOverlay(opacity: number, multiply: boolean) {
+    if (!this.canvas) return null;
+    if (!this.overlay) {
+      this.overlay = document.createElement('canvas');
+      this.overlay.className = 'page-canvas overlay';
+      this.el.append(this.overlay);
+    }
+    const o = this.overlay;
+    o.width = this.canvas.width;
+    o.height = this.canvas.height;
+    o.style.width = this.canvas.style.width;
+    o.style.height = this.canvas.style.height;
+    o.style.opacity = String(opacity);
+    o.style.mixBlendMode = multiply ? 'multiply' : 'normal';
+    o.hidden = false;
+    this.overlayCtx = o.getContext('2d');
+    return this.overlayCtx;
+  }
+  hideOverlay() {
+    if (!this.overlay) return;
+    this.overlay.width = 0;
+    this.overlay.height = 0;
+    this.overlay.hidden = true;
+  }
+
+  private rect: DOMRect | null = null;
+  /** Guarda la posición de la cara al empezar un trazo (evita recalcularla en cada punto). */
+  freezeRect() {
+    this.rect = this.el.getBoundingClientRect();
+  }
+  unfreezeRect() {
+    this.rect = null;
+  }
+
   /** Convierte una posición de pantalla a mm dentro de la cara. */
   toMm(clientX: number, clientY: number): [number, number] {
-    const r = this.el.getBoundingClientRect();
+    const r = this.rect ?? this.el.getBoundingClientRect();
     return [(clientX - r.left) / this.cssScale, (clientY - r.top) / this.cssScale];
   }
 }

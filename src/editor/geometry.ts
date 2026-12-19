@@ -1,12 +1,20 @@
 // Geometría de trazos (todo en mm). El mismo contorno se usa en pantalla y en el PDF,
 // así lo impreso es idéntico a lo que ves.
 
-import type { Stroke } from '../data/types';
+import type { Stroke, ToolKind } from '../data/types';
 
-/** Grosor real en un punto según la presión del lápiz. */
-export function widthAt(base: number, pressure: number): number {
+const NIB = (40 * Math.PI) / 180; // ángulo del plumín de la estilográfica
+
+/**
+ * Grosor real en un punto según la pluma, la presión y (en la estilográfica) la dirección.
+ * sens = sensibilidad a la presión (0 = grosor fijo, 1 = máxima).
+ */
+export function widthAt(base: number, pressure: number, tool: ToolKind = 'ballpoint', sens = 0.75, angle = NIB + Math.PI / 2): number {
+  if (tool === 'marker' || tool === 'highlighter') sens = 0;
   const p = Math.min(1, Math.max(0, pressure || 0.5));
-  return base * (0.45 + 0.75 * p);
+  let w = base * (1 - sens + sens * (0.3 + 1.0 * p));
+  if (tool === 'fountain') w *= 0.3 + 0.7 * Math.abs(Math.sin(angle - NIB));
+  return w;
 }
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
@@ -15,26 +23,31 @@ const r2 = (n: number) => Math.round(n * 100) / 100;
  * Contorno relleno de un trazo como "path" SVG (en mm).
  * Lado izquierdo hacia delante + remate redondo + lado derecho hacia atrás + remate.
  */
-export function strokeOutline(pts: number[], base: number): string {
+export function strokeOutline(pts: number[], base: number, tool: ToolKind = 'ballpoint', sens = 0.75): string {
   const n = pts.length / 3;
   if (n === 0) return '';
   const xs: number[] = [];
   const ys: number[] = [];
-  const ws: number[] = [];
+  const ps: number[] = [];
   for (let i = 0; i < n; i++) {
     const x = pts[i * 3];
     const y = pts[i * 3 + 1];
     const k = xs.length;
     if (k && Math.hypot(x - xs[k - 1], y - ys[k - 1]) < 0.04) {
-      ws[k - 1] = Math.max(ws[k - 1], widthAt(base, pts[i * 3 + 2]) / 2);
+      ps[k - 1] = Math.max(ps[k - 1], pts[i * 3 + 2]);
       continue;
     }
     xs.push(x);
     ys.push(y);
-    ws.push(widthAt(base, pts[i * 3 + 2]) / 2);
+    ps.push(pts[i * 3 + 2]);
   }
   const m = xs.length;
-  if (m === 1) return circlePath(xs[0], ys[0], ws[0]);
+  if (m === 1) return circlePath(xs[0], ys[0], widthAt(base, ps[0], tool, sens) / 2);
+  const ws: number[] = [];
+  for (let i = 0; i < m; i++) {
+    const a = Math.max(0, i - 1), b = Math.min(m - 1, i + 1);
+    ws.push(widthAt(base, ps[i], tool, sens, Math.atan2(ys[b] - ys[a], xs[b] - xs[a])) / 2);
+  }
 
   const left: number[] = [];
   const right: number[] = [];
@@ -147,6 +160,7 @@ export function eraseFromStroke(
 ): Stroke[] | null {
   if (!hitsStroke(s, x, y, radius)) return null;
   const pts = resample(s.pts, 0.3);
+  // (el resto del trazo conserva pluma, color y grosor)
   const reach = radius + s.width / 2;
   const pieces: number[][] = [];
   let cur: number[] = [];
