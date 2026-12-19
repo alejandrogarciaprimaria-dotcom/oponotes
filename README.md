@@ -13,7 +13,6 @@ pasarlos de una a otra, usa una copia de seguridad.
 ### Opción A: archivo APK (recomendada)
 1. En la tablet, abre Chrome y entra en
    `https://github.com/alejandrogarciaprimaria-dotcom/oponotes/releases/download/apk/Oponotes.apk`
-  .
 2. Abre el archivo descargado. Si Android avisa de «origen desconocido», pulsa **Ajustes**,
    activa **Permitir de esta fuente** y vuelve atrás.
 3. Pulsa **Instalar**.
