@@ -1,0 +1,117 @@
+# Cada vez que se suben cambios a "main":
+#  1) se pasan las pruebas,
+#  2) se publica la web en GitHub Pages,
+#  3) se genera el APK firmado y se deja en "Releases" para descargarlo en la tablet.
+name: Publicar Oponotes
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: publicar
+  cancel-in-progress: true
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - uses: actions/configure-pages@v5
+        with:
+          enablement: true
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+      - id: deploy
+        uses: actions/deploy-pages@v4
+
+  apk:
+    runs-on: ubuntu-latest
+    needs: web
+    env:
+      KS_PASS: ${{ secrets.APK_KEYSTORE_PASSWORD }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Comprobar la clave de firma
+        run: |
+          if [ -z "$KS_PASS" ]; then
+            echo "::warning::Falta el secreto APK_KEYSTORE_PASSWORD. No se genera el APK (la web sí se ha publicado)."
+            echo "SKIP=1" >> "$GITHUB_ENV"
+          fi
+      - uses: actions/setup-node@v4
+        if: env.SKIP != '1'
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-java@v4
+        if: env.SKIP != '1'
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Construir la app web y el proyecto Android
+        if: env.SKIP != '1'
+        run: |
+          npm ci
+          npm run build
+          npx cap add android
+          npx cap sync android
+      - name: Icono y número de versión
+        if: env.SKIP != '1'
+        run: |
+          RES=android/app/src/main/res
+          rm -rf "$RES/mipmap-anydpi-v26"
+          IM=$(command -v magick || command -v convert)
+          for pair in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
+            d=${pair%%:*}; s=${pair##*:}
+            mkdir -p "$RES/mipmap-$d"
+            $IM public/icons/icon-512.png -resize ${s}x${s} "$RES/mipmap-$d/ic_launcher.png"
+            cp "$RES/mipmap-$d/ic_launcher.png" "$RES/mipmap-$d/ic_launcher_round.png"
+            rm -f "$RES/mipmap-$d/ic_launcher_foreground.png"
+          done
+          VERSION=$(node -p "require('./package.json').version")
+          sed -i -E "s/versionCode [0-9]+/versionCode ${{ github.run_number }}/; s/versionName \"[^\"]+\"/versionName \"$VERSION\"/" android/app/build.gradle
+          grep -E "versionCode|versionName" android/app/build.gradle
+      - name: Compilar el APK
+        if: env.SKIP != '1'
+        working-directory: android
+        run: ./gradlew assembleRelease --no-daemon
+      - name: Firmar el APK
+        if: env.SKIP != '1'
+        run: |
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          IN=$(ls android/app/build/outputs/apk/release/*.apk | head -1)
+          "$BT/zipalign" -f -p 4 "$IN" aligned.apk
+          "$BT/apksigner" sign --ks signing/oponotes.p12 --ks-type PKCS12 --ks-pass env:KS_PASS --ks-key-alias oponotes --out Oponotes.apk aligned.apk
+          "$BT/apksigner" verify Oponotes.apk
+      - uses: actions/upload-artifact@v4
+        if: env.SKIP != '1'
+        with:
+          name: Oponotes-apk
+          path: Oponotes.apk
+      - name: Publicar en Releases
+        if: env.SKIP != '1'
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          gh release delete apk --yes --cleanup-tag || true
+          gh release create apk Oponotes.apk \
+            --title "Oponotes $VERSION (compilación ${{ github.run_number }})" \
+            --notes "Descarga **Oponotes.apk** desde la tablet e instálalo. Si ya lo tenías, se actualiza sin perder tus cuadernos." \
+            --latest
