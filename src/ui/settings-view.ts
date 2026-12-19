@@ -23,12 +23,12 @@ export async function renderSettings(root: HTMLElement) {
 
   // --- Vista previa del papel ---
   const prevTpl: TemplateId = 'folio';
+  const prevPage = { widthMm: 210, heightMm: 297, template: prevTpl, paperColor: '#FFFFFF' };
   const prevScreen = h('canvas', { class: 'paper-preview', width: 210 * 2, height: 297 * 2 });
   const prevPrint = h('canvas', { class: 'paper-preview', width: 210 * 2, height: 297 * 2 });
   const drawPreview = () => {
-    const page = { widthMm: 210, heightMm: 297, template: prevTpl } as any;
-    drawTemplate(prevScreen.getContext('2d')!, page, paper, 2);
-    drawTemplate(prevPrint.getContext('2d')!, page, paper, 2, { print: true });
+    drawTemplate(prevScreen.getContext('2d')!, prevPage, paper, 2);
+    drawTemplate(prevPrint.getContext('2d')!, prevPage, paper, 2, { print: true });
   };
 
   const num = (key: keyof PaperSettings, label: string, min: number, max: number, step: number, unit = 'mm') => {
@@ -87,6 +87,10 @@ export async function renderSettings(root: HTMLElement) {
           paper.printPageNumber = v;
           persist();
         }),
+        check(paper.printPaperColor, 'Imprimir también el color de fondo del papel (gasta tinta)', (v) => {
+          paper.printPaperColor = v;
+          persist();
+        }),
         h(
           'button',
           {
@@ -110,8 +114,9 @@ export async function renderSettings(root: HTMLElement) {
     'select',
     { class: 'input' },
     ...([
-      ['eraser', 'Borrar trazos enteros'],
-      ['eraserPartial', 'Borrar solo lo que toco'],
+      ['toggle', 'Cambiar entre pluma y goma'],
+      ['eraser', 'Borrar mientras lo mantengo pulsado'],
+      ['eraserPartial', 'Borrar solo lo que toco (manteniéndolo pulsado)'],
       ['undo', 'Deshacer'],
       ['none', 'Nada'],
     ] as [PenButtonAction, string][]).map(([v, l]) => h('option', { value: v, selected: s.penButton === v }, l)),
@@ -124,13 +129,17 @@ export async function renderSettings(root: HTMLElement) {
     'section',
     { class: 'set-section' },
     h('h2', {}, 'Lápiz y dedo'),
-    h('label', { class: 'field' }, h('span', {}, 'Al pulsar el botón del lápiz mientras escribes'), penSel),
+    h('label', { class: 'field' }, h('span', {}, 'Al pulsar el botón del lápiz'), penSel),
+    check(s.prediction, 'Predicción del trazo: dibuja un poquito por delante del lápiz para que se note menos el retraso', (v) => {
+      s.prediction = v;
+      persist();
+    }),
     check(s.fingerDraws, 'Escribir también con el dedo (para mover la página, usa dos dedos)', (v) => {
       s.fingerDraws = v;
       persist();
     }),
     h('p', { class: 'muted small' }, 'Con esta opción apagada, el lápiz escribe y el dedo solo mueve la página. Mientras el lápiz está cerca de la pantalla, se ignora la palma de la mano.'),
-    h('button', { class: 'btn', onclick: () => go('#/latencia'), html: icon('gauge', 18) + '<span>Probar la fluidez del lápiz</span>' }),
+    h('button', { class: 'btn', onclick: () => go('#/latencia'), html: icon('gauge', 18) + '<span>Probar la fluidez y el botón del lápiz</span>' }),
   );
 
   // --- Copias ---

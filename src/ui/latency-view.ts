@@ -13,12 +13,30 @@ export function renderLatency(root: HTMLElement) {
     'header',
     { class: 'topbar' },
     iconButton('back', 'Volver', () => go('#/ajustes')),
-    h('h1', {}, 'Prueba de fluidez del lápiz'),
+    h('h1', {}, 'Prueba del lápiz'),
     h('div', { class: 'spacer' }),
     h('button', { class: 'btn', onclick: () => reset() }, 'Empezar de nuevo'),
     h('button', { class: 'btn primary', onclick: () => copy() }, 'Copiar resultado'),
   );
-  root.replaceChildren(header, h('main', { class: 'lat' }, out, canvas));
+  const btnLog = h('div', { class: 'lat-out btn-log' }, 'BOTÓN DEL LÁPIZ: acerca el lápiz a la pantalla SIN tocarla y pulsa su botón. Luego pulsa el botón mientras tocas la pantalla. Aquí aparecerá lo que recibe la app.');
+  const btnEvents: string[] = [];
+  const logPen = (msg: string) => {
+    btnEvents.push(`${new Date().toLocaleTimeString()} ${msg}`);
+    if (btnEvents.length > 12) btnEvents.shift();
+    btnLog.textContent = 'BOTÓN DEL LÁPIZ (lo más reciente arriba):\n' + [...btnEvents].reverse().join('\n');
+  };
+  let lastButtons = -1;
+  const penWatch = (e: PointerEvent) => {
+    if (e.pointerType !== 'pen') return;
+    if (e.buttons === lastButtons && e.type !== 'pointerdown' && e.type !== 'pointerup') return;
+    lastButtons = e.buttons;
+    logPen(`${e.type} · button=${e.button} · buttons=${e.buttons}`);
+  };
+  const keyWatch = (e: KeyboardEvent) => logPen(`tecla ${e.type} · key=${e.key} · code=${e.code} · keyCode=${e.keyCode}`);
+  for (const t of ['pointerdown', 'pointerup', 'pointermove', 'pointerover', 'pointerenter'] as const) window.addEventListener(t, penWatch, true);
+  window.addEventListener('keydown', keyWatch, true);
+  window.addEventListener('keyup', keyWatch, true);
+  root.replaceChildren(header, h('main', { class: 'lat' }, out, btnLog, canvas));
 
   const ctx = canvas.getContext('2d', { desynchronized: true, alpha: false }) as CanvasRenderingContext2D;
   const desync = !!(ctx.getContextAttributes?.() as any)?.desynchronized;
@@ -120,7 +138,9 @@ export function renderLatency(root: HTMLElement) {
         `• Modo de baja latencia del navegador: ${desync ? 'activado' : 'no disponible'}\n` +
         `• Niveles de presión distintos detectados: ${pressures.size}\n` +
         `• Tipo de entrada: ${[...types].join(', ') || '—'}\n` +
-        `• Pantalla: ${screen.width}×${screen.height} a ${dpr}x · ${navigator.userAgent}`,
+        `• Puntos al instante (pointerrawupdate): ${'onpointerrawupdate' in window ? 'sí' : 'no'} · Predicción: ${typeof PointerEvent !== 'undefined' && 'getPredictedEvents' in PointerEvent.prototype ? 'sí' : 'no'}\n` +
+        `• Pantalla: ${screen.width}×${screen.height} a ${dpr}x · ${navigator.userAgent}\n` +
+        `• Botón del lápiz:\n  ${btnEvents.slice(-8).join('\n  ') || 'sin datos'}`,
       verdict,
     };
   }
@@ -141,5 +161,10 @@ export function renderLatency(root: HTMLElement) {
 
   const onResize = () => size();
   window.addEventListener('resize', onResize);
-  onLeave(() => window.removeEventListener('resize', onResize));
+  onLeave(() => {
+    window.removeEventListener('resize', onResize);
+    for (const t of ['pointerdown', 'pointerup', 'pointermove', 'pointerover', 'pointerenter'] as const) window.removeEventListener(t, penWatch, true);
+    window.removeEventListener('keydown', keyWatch, true);
+    window.removeEventListener('keyup', keyWatch, true);
+  });
 }
