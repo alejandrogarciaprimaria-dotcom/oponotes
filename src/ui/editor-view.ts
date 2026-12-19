@@ -1,12 +1,17 @@
 // Vista del cuaderno.
-// Fila 1: volver, lista de caras, título, contador "Cara X de N" (siempre visible),
-//         añadir cara, pantalla completa, PDF y más opciones.
-// Fila 2: deshacer/rehacer, caja de plumas, goma, paleta, grosores y modo dedo.
+// Fila 1: volver, caras, título, contador «Cara X de N» (siempre visible), temporizador,
+//         añadir cara, modo lectura, exportar y más opciones.
+// Fila 2: herramientas (personalizables desde «Personalizar la barra»).
+// Las piezas están en ui/editor/: herramientas, selección, objetos, capas, regla, lupa,
+// audio, temporizador y exportación.
 
-import { backupFileName, buildBackup } from '../data/backup';
+import { backupFileName, buildBackupBlob } from '../data/backup';
 import * as repo from '../data/repo';
 import {
   COVER_COLORS,
+  DEFAULT_TOOLBAR,
+  SHAPE_NAMES,
+  TOOLBAR_NAMES,
   TOOL_NAMES,
   TOOL_WIDTHS,
   uid,
@@ -14,26 +19,43 @@ import {
   type Notebook,
   type Page,
   type PenPreset,
+  type ShapeKind,
   type Stroke,
+  type ToolbarItem,
   type ToolKind,
 } from '../data/types';
-import { eraseFromStroke, hitsStroke, strokeOutline } from '../editor/geometry';
-import { History, type Change } from '../editor/history';
-import { PointerRouter, type InputPoint, type PinchInfo, type StrokeMode } from '../editor/input';
-import { PageView } from '../editor/page-view';
-import { drawLiveSegment, drawStrokes, drawTemplate, type Clip } from '../editor/render';
+import { onAssetReady } from '../editor/assets';
+import { strokeOutline } from '../editor/geometry';
+import { History, pageMeta, type Change } from '../editor/history';
+import { PointerRouter } from '../editor/input';
+import { LiveLayer, PageView } from '../editor/page-view';
+import { onPdfReady } from '../editor/pdfdoc';
+import { drawContent, drawTemplate, textHeight, type Clip } from '../editor/render';
+import { shapePoints } from '../editor/shapes';
 import { CATEGORIES, TEMPLATES } from '../editor/templates';
-import { safeFileName, saveFile } from '../platform/files';
-import { confirmDialog, h, iconButton, openDialog, popupMenu, promptDialog, toast } from './dom';
+import { inkAvailable, linesOf, recognizeStrokes } from '../platform/ink';
+import { saveFile } from '../platform/files';
+import { closePopovers, confirmDialog, h, iconButton, openDialog, popover, popupMenu, promptDialog, slider, toast } from './dom';
+import { AudioTool } from './editor/audio';
+import { activeLayer, round2, type Ed, type Tool } from './editor/ctx';
+import { exportDialog } from './editor/export-dialog';
+import { layersPanel } from './editor/layers-panel';
+import { Magnifier } from './editor/magnifier';
+import { finishTextEdit, insertImage, insertTable, stickerPicker } from './editor/objects-ui';
+import { Ruler } from './editor/ruler';
+import { pasteClipboard, Selection } from './editor/selection';
+import { Timer } from './editor/timer';
+import { Tools } from './editor/tools';
 import { icon, penIcon } from './icons';
 import { coverEl } from './library';
 import { go, onLeave } from './router';
 import { templatePicker, type PickerState } from './template-picker';
 
-const MIN_ZOOM = 0.4;
-const MAX_ZOOM = 4;
+const MIN_ZOOM = 0.3;
+const MAX_ZOOM = 5;
 const AUTO_ADD_ZONE = 0.85; // si escribes por debajo del 85 % de la última cara, se añade otra
-const MAX_PREDICT_MM = 4; // la predicción nunca se adelanta más de 4 mm
+const GROW_MM = 150; // lo que crece el lienzo infinito cada vez
+const EDGE_MM = 40; // distancia al borde a la que el lienzo crece
 
 export async function renderEditor(root: HTMLElement, [id]: string[]) {
   const found = await repo.getNotebook(id);
@@ -54,12 +76,16 @@ export async function renderEditor(root: HTMLElement, [id]: string[]) {
   }
   nb.openedAt = Date.now();
   await repo.saveNotebook(nb, false);
+  const infinite = nb.kind === 'infinite';
 
   const pageMap = new Map(pages.map((p) => [p.id, p]));
   const history = new History();
-  let tool: 'pen' | 'eraser' = 'pen';
+  let tool: Tool = 'pen';
+  let prevTool: Tool = 'pen';
   let zoom = 1;
   let currentIndex = Math.min(nb.lastPageIndex ?? 0, pages.length - 1);
+  let reading = false;
+  let presenting = false;
   const activePen = (): PenPreset => settings.pens.find((p) => p.id === settings.activePen) ?? settings.pens[0];
   const saveSettings = () => void repo.saveSettings(settings);
 
@@ -100,49 +126,40 @@ export async function renderEditor(root: HTMLElement, [id]: string[]) {
 
   // ---------- Estructura de la pantalla ----------
   const scroller = h('div', { class: 'scroller' });
-  const column = h('div', { class: 'pages-col' });
-  const addAtEnd = h('button', { class: 'btn add-end', onclick: () => addPage(pages.length), html: icon('plus', 18) + '<span>Añadir cara</span>' });
+  const column = h('div', { class: `pages-col${infinite ? ' infinite' : ''}` });
+  const addAtEnd = h('button', { class: 'btn add-end', onclick: () => addPage(pages.length), html: icon('plus', 18) + `<span>${infinite ? 'Añadir lienzo' : 'Añadir cara'}</span>` });
   scroller.append(column);
+  const wrap = h('div', { class: 'scroll-wrap' }, scroller);
+  const live = new LiveLayer(wrap);
   const panel = h('aside', { class: 'pages-panel', hidden: true });
   const counterMain = h('strong', {});
   const counterSub = h('span', {});
   const counter = h('button', { class: 'counter', title: 'Ir a una cara', onclick: () => goToDialog() }, counterMain, counterSub);
   const zoomLabel = h('button', { class: 'zoom-pill', title: 'Volver al 100 %', onclick: () => setZoom(1) });
-  const ring = h('div', { class: 'eraser-ring', hidden: true });
+  const comfortLayer = h('div', { class: 'comfort-layer', hidden: true });
+  const toolFlash = h('div', { class: 'tool-flash', hidden: true });
 
   const views = new Map<string, PageView>();
-  const observer = new IntersectionObserver(
-    (entries) => {
-      for (const en of entries) {
-        const v = views.get((en.target as HTMLElement).dataset.id!);
-        if (!v) continue;
-        if (en.isIntersecting) v.mount();
-        else v.unmount();
-      }
-    },
-    { root: scroller, rootMargin: '120% 120%' },
-  );
 
   function buildColumn() {
-    observer.disconnect();
     for (const v of views.values()) v.unmount();
     views.clear();
     column.replaceChildren();
     pages.forEach((p, i) => {
-      const v = new PageView(p, paper);
+      const v = new PageView(p, paper, !infinite && !p.bg);
       v.setNumber(i + 1);
       views.set(p.id, v);
       column.append(v.el);
     });
     column.append(addAtEnd);
     layout();
-    for (const v of views.values()) observer.observe(v.el);
   }
 
-  /** Ancho en pantalla (px) de 1 mm con zoom 100 %: la cara más ancha ocupa el ancho disponible. */
+  /** px CSS por mm con zoom 100 %. */
   function basePxPerMm() {
-    const widest = Math.max(...pages.map((p) => p.widthMm));
-    return Math.max(280, Math.min(scroller.clientWidth - 24, 1100)) / widest;
+    const avail = Math.max(280, Math.min(scroller.clientWidth - 24, 1100));
+    if (infinite) return avail / 210;
+    return avail / Math.max(...pages.map((p) => p.widthMm));
   }
 
   function layout() {
@@ -154,6 +171,23 @@ export async function renderEditor(root: HTMLElement, [id]: string[]) {
     }
     column.style.width = `${maxW}px`;
     zoomLabel.textContent = `${Math.round(zoom * 100)} %`;
+    ruler.refresh();
+    sel.render();
+    updateVisible();
+    if (mag.open) mag.layout();
+  }
+
+  /** Crea los mosaicos de lo que se ve (y un poco alrededor). */
+  function updateVisible() {
+    const sr = scroller.getBoundingClientRect();
+    const m = 300;
+    for (const v of views.values()) {
+      const r = v.el.getBoundingClientRect();
+      const left = Math.max(r.left, sr.left - m), right = Math.min(r.right, sr.right + m);
+      const top = Math.max(r.top, sr.top - m), bottom = Math.min(r.bottom, sr.bottom + m);
+      if (left >= right || top >= bottom) v.setVisible(null);
+      else v.setVisible({ left: left - r.left, top: top - r.top, right: right - r.left, bottom: bottom - r.top });
+    }
   }
 
   function setZoom(z: number, anchor?: { x: number; y: number }) {
@@ -187,99 +221,297 @@ export async function renderEditor(root: HTMLElement, [id]: string[]) {
       }
     }
     currentIndex = idx;
-    const folios = Math.ceil(n / 2);
-    counterMain.textContent = `Cara ${idx + 1} de ${n}`;
-    counterSub.textContent = `${folios} ${folios === 1 ? 'folio' : 'folios'}`;
+    if (infinite) {
+      const p = pages[idx];
+      counterMain.textContent = n > 1 ? `Lienzo ${idx + 1} de ${n}` : 'Lienzo infinito';
+      counterSub.textContent = `${Math.round(p.widthMm / 10)} × ${Math.round(p.heightMm / 10)} cm`;
+    } else {
+      const folios = Math.ceil(n / 2);
+      counterMain.textContent = `Cara ${idx + 1} de ${n}`;
+      counterSub.textContent = `${folios} ${folios === 1 ? 'folio' : 'folios'}`;
+    }
     panel.querySelectorAll('.thumb-item').forEach((el, i) => el.classList.toggle('current', i === idx));
+    if (mag.open) {
+      const v = views.get(pages[idx].id);
+      if (v && mag.page !== v.page) mag.attach(v);
+    }
   }
-  let counterRaf = 0;
+  let scrollRaf = 0;
   scroller.addEventListener('scroll', () => {
-    if (!counterRaf) counterRaf = requestAnimationFrame(() => ((counterRaf = 0), updateCounter()));
+    if (!scrollRaf)
+      scrollRaf = requestAnimationFrame(() => {
+        scrollRaf = 0;
+        updateVisible();
+        updateCounter();
+        sel.placeBar();
+      });
   }, { passive: true });
 
   function scrollToPage(i: number, smooth = false) {
     const v = views.get(pages[i]?.id);
     if (!v) return;
-    scroller.scrollTo({ top: v.el.offsetTop - 12, behavior: smooth ? 'smooth' : 'auto' });
+    scroller.scrollTo({ top: v.el.offsetTop - (presenting ? 0 : 12), behavior: smooth ? 'smooth' : 'auto' });
     currentIndex = i;
     updateCounter();
   }
 
+  function visibleCenter(view: PageView): [number, number] {
+    const sr = scroller.getBoundingClientRect();
+    const r = view.el.getBoundingClientRect();
+    const cx = (Math.max(sr.left, r.left) + Math.min(sr.right, r.right)) / 2;
+    const cy = (Math.max(sr.top, r.top) + Math.min(sr.bottom, r.bottom)) / 2;
+    const [x, y] = view.toMm(cx, cy);
+    return [Math.max(10, Math.min(view.page.widthMm - 10, x)), Math.max(10, Math.min(view.page.heightMm - 10, y))];
+  }
+
+  function viewAt(x: number, y: number): PageView | undefined {
+    if (mag.contains(x, y)) return mag.view ?? undefined;
+    for (const v of views.values()) {
+      if (!v.mounted) continue;
+      const r = v.el.getBoundingClientRect();
+      if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return v;
+    }
+    return undefined;
+  }
+
+  function redrawPage(pageId: string, clip: Clip = null) {
+    views.get(pageId)?.redraw(clip);
+    if (mag.page?.id === pageId) mag.redraw(clip);
+  }
+
+  // ---------- Contexto compartido con las piezas del editor ----------
+  const ed: Ed = {
+    nb, pages, pageMap, views, settings, history, live, wrap, scroller,
+    paper, saveSettings, markDirty,
+    commit(c: Change, clip?: Clip) {
+      history.push(c);
+      const p = pageMap.get(c.pageId);
+      if (c.meta && p && (c.meta.before.widthMm !== c.meta.after.widthMm || c.meta.before.heightMm !== c.meta.after.heightMm)) layout();
+      redrawPage(c.pageId, clip ?? null);
+      markDirty(c.pageId);
+      if (!panel.hidden) schedulePanel();
+    },
+    redraw: redrawPage,
+    currentIndex: () => currentIndex,
+    currentPage: () => pages[currentIndex],
+    currentView: () => views.get(pages[currentIndex].id),
+    viewAt,
+    tool: () => tool,
+    setTool: (t) => setTool(t),
+    activePen,
+    penColor: () => activePen().color,
+    penWidth: () => activePen().width,
+    flush,
+    visibleCenter,
+    refreshToolbar: () => renderTools(),
+    afterInk(view, box) {
+      if (mag.open && view === mag.view) mag.afterInk(box);
+      const page = view.page;
+      if (infinite) maybeGrow(page, box);
+      else maybeAutoAdd(page, box);
+    },
+  };
+  // Las piezas se crean antes de la barra porque esta las usa.
+  // eslint-disable-next-line prefer-const
+  let mag: Magnifier;
+  const sel = new Selection(ed);
+  const ruler = new Ruler(wrap, () => basePxPerMm() * zoom);
+  const audio = new AudioTool(ed);
+  const timer = new Timer(() => settings.timerMinutes, (m) => ((settings.timerMinutes = m), saveSettings()));
+  mag = new Magnifier(paper, () => renderTools());
+  const tools = new Tools(ed, sel, ruler, audio, (pageId, clip) => {
+    if (mag.page?.id === pageId) mag.redraw(clip);
+    const v = views.get(pageId);
+    if (v && mag.view && v !== mag.view) v.redraw(clip);
+  });
+
+  // Cuando terminan de cargar una imagen o un PDF, se vuelve a dibujar.
+  const offAsset = onAssetReady(() => redrawAll());
+  const offPdf = onPdfReady(() => redrawAll());
+  let redrawRaf = 0;
+  function redrawAll() {
+    if (redrawRaf) return;
+    redrawRaf = requestAnimationFrame(() => {
+      redrawRaf = 0;
+      for (const v of views.values()) v.redraw();
+      mag.redraw(null);
+    });
+  }
+
   // ---------- Barra de herramientas (fila 2) ----------
+  const row2 = h('div', { class: 'bar-row tools' });
   const undoBtn = iconButton('undo', 'Deshacer', () => undo());
   const redoBtn = iconButton('redo', 'Rehacer', () => redo());
-  const pensBox = h('div', { class: 'pens', role: 'group', 'aria-label': 'Plumas' });
-  const eraserBtn = h('button', { class: 'tool-btn', title: 'Goma (toca otra vez para ajustarla)', 'aria-label': 'Goma', html: icon('eraser', 24) });
-  eraserBtn.onclick = () => {
-    if (tool === 'eraser') eraserPopover(eraserBtn);
-    setTool('eraser');
-  };
-  const paletteBox = h('div', { class: 'palette', role: 'group', 'aria-label': 'Colores' });
-  const widthsBox = h('div', { class: 'widths', role: 'group', 'aria-label': 'Grosor' });
-  const fingerBtn = h('button', { class: 'tool-btn', title: 'Escribir con el dedo', 'aria-label': 'Escribir con el dedo', html: icon('hand', 24) });
-  fingerBtn.onclick = () => {
-    settings.fingerDraws = !settings.fingerDraws;
-    saveSettings();
-    renderTools();
-    toast(settings.fingerDraws ? 'Ahora el dedo también escribe. Usa dos dedos para mover y hacer zoom.' : 'El dedo vuelve a mover la página.', 3500);
-  };
 
-  function setTool(t: typeof tool) {
+  function setTool(t: Tool) {
+    if (t !== 'text') finishTextEdit();
+    if (t !== tool && t !== 'eraser') prevTool = t;
+    if (t !== 'lasso') sel.clear();
     tool = t;
     renderTools();
   }
 
+  function toolBtn(t: Tool, ic: string, label: string, onAgain?: (b: HTMLElement) => void) {
+    const b = h('button', { class: `tool-btn${tool === t ? ' on' : ''}`, title: label + (onAgain ? ' (toca otra vez para ajustes)' : ''), 'aria-label': label, html: icon(ic, 24) });
+    b.onclick = () => {
+      if (tool === t && onAgain) onAgain(b);
+      setTool(t);
+    };
+    return b;
+  }
+  function actionBtn(ic: string, label: string, fn: (b: HTMLElement) => void, on = false) {
+    const b = h('button', { class: `tool-btn${on ? ' on' : ''}`, title: label, 'aria-label': label, html: icon(ic, 24) });
+    b.onclick = () => fn(b);
+    return b;
+  }
+
   function renderTools() {
     const pen = activePen();
-    pensBox.replaceChildren();
-    for (const p of settings.pens) {
-      const on = tool === 'pen' && p.id === pen.id;
-      const b = h('button', {
-        class: `pen-btn${on ? ' on' : ''}`,
-        title: `${TOOL_NAMES[p.tool]} · ${p.width} mm${on ? ' (toca otra vez para ajustarla)' : ''}`,
-        'aria-label': `${TOOL_NAMES[p.tool]} ${p.color}`,
-        html: penIcon(p.tool, p.color),
-      });
-      b.onclick = () => {
-        if (on) return penPopover(b, p);
-        settings.activePen = p.id;
-        saveSettings();
-        setTool('pen');
-      };
-      pensBox.append(b);
+    const groups: HTMLElement[] = [];
+    const visible = settings.toolbar.length ? settings.toolbar : DEFAULT_TOOLBAR;
+    for (const item of visible) {
+      switch (item) {
+        case 'undo':
+          groups.push(h('div', { class: 'tool-group' }, undoBtn, redoBtn));
+          break;
+        case 'pens': {
+          const box = h('div', { class: 'pens', role: 'group', 'aria-label': 'Plumas' });
+          for (const p of settings.pens) {
+            const on = tool === 'pen' && p.id === pen.id;
+            const b = h('button', {
+              class: `pen-btn${on ? ' on' : ''}`,
+              title: `${TOOL_NAMES[p.tool]} · ${p.width} mm${on ? ' (toca otra vez para ajustarla)' : ''}`,
+              'aria-label': `${TOOL_NAMES[p.tool]} ${p.color}`,
+              html: penIcon(p.tool, p.color),
+            });
+            b.onclick = () => {
+              if (on) return penPopover(b, p);
+              settings.activePen = p.id;
+              saveSettings();
+              setTool('pen');
+            };
+            box.append(b);
+          }
+          box.append(h('button', { class: 'pen-add', title: 'Añadir pluma', 'aria-label': 'Añadir pluma', html: icon('plus', 18), onclick: () => addPen() }));
+          groups.push(h('div', { class: 'tool-group scroll-x' }, box));
+          break;
+        }
+        case 'eraser':
+          groups.push(toolBtn('eraser', 'eraser', 'Goma', (b) => eraserPopover(b)));
+          break;
+        case 'lasso':
+          groups.push(toolBtn('lasso', 'lasso', 'Lazo: rodea para seleccionar', (b) => lassoPopover(b)));
+          break;
+        case 'shapes':
+          groups.push(toolBtn('shape', 'shapes', `Figuras (${SHAPE_NAMES[settings.shapeKind]})`, (b) => shapePopover(b)));
+          break;
+        case 'text':
+          groups.push(toolBtn('text', 'text', 'Texto: toca la cara para escribir', (b) => textPopover(b)));
+          break;
+        case 'image':
+          groups.push(actionBtn('image', 'Insertar imagen', () => {
+            const v = ed.currentView();
+            if (v) void insertImage(ed, v, (o) => (setTool('lasso'), sel.set(v, new Set([o.id]))));
+          }));
+          break;
+        case 'sticker':
+          groups.push(actionBtn('sticker', 'Pegatinas', (b) => stickerPicker(ed, b, () => ed.currentView(), (o) => {
+            const v = ed.currentView()!;
+            setTool('lasso');
+            sel.set(v, new Set([o.id]));
+          })));
+          break;
+        case 'table':
+          groups.push(actionBtn('table', 'Insertar tabla', () => {
+            const v = ed.currentView();
+            if (v) void insertTable(ed, v);
+          }));
+          break;
+        case 'tape':
+          groups.push(toolBtn('tape', 'tape', 'Cinta: tapa lo escrito para repasar. Toca la cinta para destapar.', (b) => tapePopover(b)));
+          break;
+        case 'laser':
+          groups.push(toolBtn('laser', 'laser', 'Puntero láser'));
+          break;
+        case 'ruler':
+          groups.push(actionBtn('ruler', 'Regla (muévela con un dedo y gírala con dos)', () => {
+            ruler.toggle();
+            renderTools();
+          }, ruler.visible));
+          break;
+        case 'magnifier':
+          groups.push(actionBtn('magnifier', 'Lupa de escritura', () => {
+            if (mag.open) mag.close();
+            else {
+              const v = ed.currentView();
+              if (v) mag.show(v);
+            }
+            renderTools();
+          }, mag.open));
+          break;
+        case 'layers': {
+          const n = pages[currentIndex]?.layers.filter((l) => l.deletedAt === null).length ?? 1;
+          const b = actionBtn('layers', 'Capas', (el) => layersPanel(ed, el));
+          if (n > 1) b.append(h('span', { class: 'badge' }, String(n)));
+          groups.push(b);
+          break;
+        }
+        case 'palette': {
+          const box = h('div', { class: 'palette', role: 'group', 'aria-label': 'Colores' });
+          settings.palette.forEach((c, i) => {
+            const on = pen.color.toLowerCase() === c.toLowerCase();
+            const b = h('button', { class: `dot${on ? ' on' : ''}`, title: on ? 'Toca otra vez para cambiar este color' : 'Color', 'aria-label': `Color ${i + 1}` });
+            b.style.setProperty('--c', c);
+            b.onclick = () => {
+              if (on) return pickColor(i);
+              pen.color = c;
+              saveSettings();
+              if (tool !== 'shape' && tool !== 'text') setTool('pen');
+              else renderTools();
+            };
+            box.append(b);
+          });
+          groups.push(box);
+          break;
+        }
+        case 'widths': {
+          const box = h('div', { class: 'widths', role: 'group', 'aria-label': 'Grosor' });
+          TOOL_WIDTHS[pen.tool].forEach((w) => {
+            const on = Math.abs(pen.width - w) < 0.001;
+            const b = h('button', { class: `wbtn${on ? ' on' : ''}`, title: `Grosor ${w} mm`, 'aria-label': `Grosor ${w} milímetros` });
+            const line = h('span', { class: 'wline' });
+            line.style.height = `${Math.max(1.5, Math.min(12, w * (pen.tool === 'highlighter' ? 1.3 : 4)))}px`;
+            b.append(line);
+            b.onclick = () => {
+              pen.width = w;
+              saveSettings();
+              if (tool !== 'shape') setTool('pen');
+              else renderTools();
+            };
+            box.append(b);
+          });
+          groups.push(box);
+          break;
+        }
+        case 'finger':
+          groups.push(actionBtn('hand', 'Escribir con el dedo', () => {
+            settings.fingerDraws = !settings.fingerDraws;
+            saveSettings();
+            renderTools();
+            toast(settings.fingerDraws ? 'Ahora el dedo también escribe. Usa dos dedos para mover y hacer zoom.' : 'El dedo vuelve a mover la página.', 3500);
+          }, settings.fingerDraws));
+          break;
+        case 'record': {
+          const b = actionBtn('mic', audio.recording ? 'Grabando (toca para ver)' : 'Grabar audio y grabaciones', (el) => void audio.menu(el), audio.recording);
+          if (audio.recording) b.classList.add('rec');
+          groups.push(b);
+          break;
+        }
+      }
     }
-    pensBox.append(h('button', { class: 'pen-add', title: 'Añadir pluma', 'aria-label': 'Añadir pluma', html: icon('plus', 18), onclick: () => addPen() }));
-    eraserBtn.classList.toggle('on', tool === 'eraser');
-
-    paletteBox.replaceChildren();
-    settings.palette.forEach((c, i) => {
-      const on = tool === 'pen' && pen.color.toLowerCase() === c.toLowerCase();
-      const b = h('button', { class: `dot${on ? ' on' : ''}`, title: on ? 'Toca otra vez para cambiar este color' : 'Color', 'aria-label': `Color ${i + 1}` });
-      b.style.setProperty('--c', c);
-      b.onclick = () => {
-        if (on) return pickColor(i);
-        pen.color = c;
-        saveSettings();
-        setTool('pen');
-      };
-      paletteBox.append(b);
-    });
-
-    widthsBox.replaceChildren();
-    TOOL_WIDTHS[pen.tool].forEach((w) => {
-      const on = tool === 'pen' && Math.abs(pen.width - w) < 0.001;
-      const b = h('button', { class: `wbtn${on ? ' on' : ''}`, title: `Grosor ${w} mm`, 'aria-label': `Grosor ${w} milímetros` });
-      const line = h('span', { class: 'wline' });
-      line.style.height = `${Math.max(1.5, Math.min(12, w * (pen.tool === 'highlighter' ? 1.3 : 4)))}px`;
-      b.append(line);
-      b.onclick = () => {
-        pen.width = w;
-        saveSettings();
-        setTool('pen');
-      };
-      widthsBox.append(b);
-    });
-    fingerBtn.classList.toggle('on', settings.fingerDraws);
+    groups.push(actionBtn('sliders', 'Personalizar la barra', () => void customizeToolbar()));
+    row2.replaceChildren(...groups);
+    refreshHistoryButtons();
   }
 
   function pickColor(i: number) {
@@ -296,34 +528,6 @@ export async function renderEditor(root: HTMLElement, [id]: string[]) {
       input.remove();
     });
     input.click();
-  }
-
-  function popover(anchor: HTMLElement, content: HTMLElement) {
-    document.querySelectorAll('.popover').forEach((p) => p.remove());
-    const pop = h('div', { class: 'popover' }, content);
-    document.body.append(pop);
-    const r = anchor.getBoundingClientRect();
-    pop.style.left = `${Math.max(8, Math.min(window.innerWidth - pop.offsetWidth - 8, r.left))}px`;
-    pop.style.top = `${r.bottom + 6}px`;
-    const off = (e: Event) => {
-      if (!pop.contains(e.target as Node) && !anchor.contains(e.target as Node)) {
-        pop.remove();
-        document.removeEventListener('pointerdown', off, true);
-      }
-    };
-    setTimeout(() => document.addEventListener('pointerdown', off, true), 0);
-    return pop;
-  }
-
-  function slider(label: string, min: number, max: number, step: number, value: number, fmt: (v: number) => string, onInput: (v: number) => void) {
-    const out = h('output', {}, fmt(value));
-    const r = h('input', { type: 'range', min, max, step, value });
-    r.addEventListener('input', () => {
-      const v = parseFloat(r.value);
-      out.textContent = fmt(v);
-      onInput(v);
-    });
-    return h('label', { class: 'field slider' }, h('span', {}, label, out), r);
   }
 
   function penPopover(anchor: HTMLElement, pen: PenPreset) {
@@ -382,7 +586,7 @@ export async function renderEditor(root: HTMLElement, [id]: string[]) {
             settings.activePen = copy.id;
             saveSettings();
             renderTools();
-            document.querySelectorAll('.popover').forEach((p) => p.remove());
+            closePopovers();
           },
           html: icon('copy', 16) + '<span>Duplicar</span>',
         }),
@@ -394,7 +598,7 @@ export async function renderEditor(root: HTMLElement, [id]: string[]) {
                 settings.activePen = settings.pens[0].id;
                 saveSettings();
                 renderTools();
-                document.querySelectorAll('.popover').forEach((p) => p.remove());
+                closePopovers();
               },
               html: icon('trash', 16) + '<span>Quitar de la caja</span>',
             })
@@ -415,9 +619,15 @@ export async function renderEditor(root: HTMLElement, [id]: string[]) {
     settings.activePen = p.id;
     saveSettings();
     setTool('pen');
-    const btn = pensBox.querySelectorAll('.pen-btn')[settings.pens.length - 1] as HTMLElement;
+    const btn = row2.querySelectorAll('.pen-btn')[settings.pens.length - 1] as HTMLElement;
     if (btn) penPopover(btn, p);
   }
+
+  const check = (label: string, value: boolean, onChange: (v: boolean) => void) => {
+    const inp = h('input', { type: 'checkbox', checked: value }) as HTMLInputElement;
+    inp.onchange = () => onChange(inp.checked);
+    return h('label', { class: 'check' }, inp, h('span', {}, label));
+  };
 
   function eraserPopover(anchor: HTMLElement) {
     const mode = h(
@@ -445,245 +655,142 @@ export async function renderEditor(root: HTMLElement, [id]: string[]) {
           settings.eraserSize = v;
           saveSettings();
         }),
-        h('button', { class: 'btn small danger', onclick: () => clearPage(), html: icon('trash', 16) + '<span>Borrar todo lo de esta cara</span>' }),
+        check('Borrar tachando con un garabato (con la pluma)', settings.scribbleErase, (v) => ((settings.scribbleErase = v), saveSettings())),
+        h('button', { class: 'btn small danger', onclick: () => clearPage(), html: icon('trash', 16) + '<span>Borrar todo lo de esta capa</span>' }),
       ),
     );
   }
 
-  async function clearPage() {
-    document.querySelectorAll('.popover').forEach((p) => p.remove());
+  function lassoPopover(anchor: HTMLElement) {
+    popover(anchor, h('div', { class: 'pop-body' },
+      h('p', { class: 'small' }, 'Rodea con el lápiz lo que quieras seleccionar, o toca una imagen, texto o tabla. Luego arrástralo, cambia su tamaño con la esquina o usa el menú.'),
+      h('button', { class: 'btn small', onclick: () => {
+        closePopovers();
+        const v = ed.currentView();
+        if (v) pasteClipboard(ed, v, sel);
+      }, html: icon('paste', 16) + '<span>Pegar aquí</span>' }),
+      h('button', { class: 'btn small', onclick: () => {
+        closePopovers();
+        const v = ed.currentView();
+        if (!v) return;
+        const ed2 = new Set([...v.page.strokes, ...v.page.objects].filter((x) => activeLayer(v.page).id === x.layer).map((x) => x.id));
+        sel.set(v, ed2);
+      }, html: icon('lasso', 16) + '<span>Seleccionar toda la capa</span>' })));
+  }
+
+  function shapePopover(anchor: HTMLElement) {
+    const grid = h('div', { class: 'shape-grid' });
+    (Object.keys(SHAPE_NAMES) as ShapeKind[]).filter((k) => k !== 'poly').forEach((k) => {
+      const pts = shapePoints(k, 3, 3, 27, 21);
+      const d = pts.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(1)} ${y.toFixed(1)}`).join('');
+      const b = h('button', { class: `shape-btn${settings.shapeKind === k ? ' on' : ''}`, title: SHAPE_NAMES[k], 'aria-label': SHAPE_NAMES[k], html: `<svg viewBox="0 0 30 24" width="40" height="32"><path d="${d}" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>` });
+      b.onclick = () => {
+        settings.shapeKind = k as AppSettings['shapeKind'];
+        saveSettings();
+        grid.querySelectorAll('.shape-btn').forEach((x) => x.classList.remove('on'));
+        b.classList.add('on');
+        setTool('shape');
+      };
+      grid.append(b);
+    });
+    popover(anchor, h('div', { class: 'pop-body' },
+      h('div', { class: 'pop-title' }, 'Figuras (13)'), grid,
+      check('Rellenar las figuras cerradas', settings.shapeFill, (v) => ((settings.shapeFill = v), saveSettings())),
+      check('Enderezar al dejar el lápiz quieto al final de un trazo', settings.holdToShape, (v) => ((settings.holdToShape = v), saveSettings())),
+      h('p', { class: 'muted small' }, 'Con la pluma, dibuja una línea, círculo o rectángulo y deja el lápiz quieto un instante: se convierte en una figura perfecta.')));
+  }
+
+  function textPopover(anchor: HTMLElement) {
+    popover(anchor, h('div', { class: 'pop-body' },
+      slider('Tamaño de letra para textos nuevos', 2.5, 14, 0.5, settings.textSize, (v) => `${Math.round(v * 2.83)} pt`, (v) => ((settings.textSize = v), saveSettings())),
+      h('p', { class: 'muted small' }, 'Toca la cara para escribir con el teclado. Toca un texto para editarlo, o una celda de una tabla para rellenarla.')));
+  }
+
+  function tapePopover(anchor: HTMLElement) {
     const page = pages[currentIndex];
-    if (!page.strokes.length) return;
-    if (!(await confirmDialog('¿Borrar la cara?', `Se borrará todo lo escrito en la cara ${currentIndex + 1}. Podrás deshacerlo.`, 'Borrar', true))) return;
-    history.push({ pageId: page.id, removed: page.strokes.slice(), added: [] });
-    page.strokes = [];
-    views.get(page.id)?.redraw();
-    markDirty(page.id);
+    const tapes = page.objects.filter((o) => o.type === 'tape');
+    const setAll = (open: boolean) => {
+      closePopovers();
+      tapes.forEach((t) => ((t as any).open = open));
+      redrawPage(page.id);
+      markDirty(page.id);
+    };
+    popover(anchor, h('div', { class: 'pop-body' },
+      h('p', { class: 'small' }, 'Arrastra el lápiz sobre lo que quieras tapar. Toca una cinta (con el lápiz o el dedo) para destaparla y vuelve a tocarla para taparla. La cinta no se imprime.'),
+      h('div', { class: 'row' },
+        h('button', { class: 'btn small', onclick: () => setAll(true), html: icon('eye', 16) + '<span>Destapar todas</span>' }),
+        h('button', { class: 'btn small', onclick: () => setAll(false), html: icon('eyeOff', 16) + '<span>Tapar todas</span>' })),
+      h('button', { class: 'btn small danger', onclick: () => {
+        closePopovers();
+        if (!tapes.length) return;
+        page.objects = page.objects.filter((o) => o.type !== 'tape');
+        ed.commit({ pageId: page.id, removed: [], added: [], objRemoved: tapes, objAdded: [] });
+      }, html: icon('trash', 16) + `<span>Quitar las cintas de esta cara (${tapes.length})</span>` })));
   }
 
-  // ---------- Escritura y borrado ----------
-  interface Active {
-    view: PageView;
-    mode: StrokeMode;
-    stroke?: Stroke;
-    change?: Change;
-    drawn: number;
-    last?: [number, number];
-    ctx?: CanvasRenderingContext2D | null; // canvas donde se dibuja en vivo
-    overlay: boolean;
-    stab: number;
-    smooth?: [number, number];
-    raw?: [number, number, number];
-    predClip: Clip;
-  }
-  let active: Active | null = null;
-  let eraseRaf = 0;
-
-  function eraseAt(view: PageView, change: Change, x: number, y: number, partial: boolean) {
-    const page = view.page;
-    const r = settings.eraserSize / 2;
-    let changed = false;
-    const next: Stroke[] = [];
-    for (const s of page.strokes) {
-      if (partial) {
-        const pieces = eraseFromStroke(s, x, y, r, uid);
-        if (!pieces) {
-          next.push(s);
-          continue;
-        }
-        changed = true;
-        const ai = change.added.indexOf(s);
-        if (ai >= 0) change.added.splice(ai, 1);
-        else change.removed.push(s);
-        change.added.push(...pieces);
-        next.push(...pieces);
-      } else if (hitsStroke(s, x, y, r)) {
-        changed = true;
-        change.removed.push(s);
-      } else next.push(s);
-    }
-    if (changed) {
-      page.strokes = next;
-      if (!eraseRaf) eraseRaf = requestAnimationFrame(() => ((eraseRaf = 0), view.redraw()));
-    }
+  async function customizeToolbar() {
+    let order: ToolbarItem[] = [...settings.toolbar];
+    const all = [...order, ...DEFAULT_TOOLBAR.filter((x) => !order.includes(x))];
+    const on = new Set(order);
+    const list = h('div', { class: 'tb-custom' });
+    const paint = () => {
+      list.replaceChildren(...all.map((it, i) => {
+        const cb = h('input', { type: 'checkbox', checked: on.has(it) }) as HTMLInputElement;
+        cb.onchange = () => (cb.checked ? on.add(it) : on.delete(it));
+        const up = iconButton('up', 'Subir', () => {
+          if (i > 0) [all[i - 1], all[i]] = [all[i], all[i - 1]];
+          paint();
+        });
+        const down = iconButton('down', 'Bajar', () => {
+          if (i < all.length - 1) [all[i + 1], all[i]] = [all[i], all[i + 1]];
+          paint();
+        });
+        return h('div', { class: 'tb-row' }, h('label', { class: 'check' }, cb, h('span', {}, TOOLBAR_NAMES[it])), up, down);
+      }));
+    };
+    paint();
+    const r = await openDialog('Personalizar la barra', h('div', {}, h('p', { class: 'muted small' }, 'Marca lo que quieres ver en la barra y ordénalo con las flechas.'), list),
+      [{ label: 'Restablecer', value: 'reset' }, { label: 'Cancelar', value: 'no' }, { label: 'Guardar', kind: 'primary', value: 'ok' }]);
+    if (r === 'reset') order = [...DEFAULT_TOOLBAR];
+    else if (r === 'ok') order = all.filter((x) => on.has(x));
+    else return;
+    settings.toolbar = order;
+    saveSettings();
+    renderTools();
   }
 
-  function showRing(p: InputPoint, view: PageView) {
-    const d = settings.eraserSize * view.cssScale;
-    ring.hidden = false;
-    ring.style.width = ring.style.height = `${d}px`;
-    ring.style.transform = `translate(${p.clientX - d / 2}px, ${p.clientY - d / 2}px)`;
+  async function clearPage() {
+    closePopovers();
+    const page = pages[currentIndex];
+    const layer = activeLayer(page);
+    const strokes = page.strokes.filter((s) => s.layer === layer.id);
+    const objects = page.objects.filter((o) => o.layer === layer.id);
+    if (!strokes.length && !objects.length) return;
+    if (layer.locked) return toast('La capa está bloqueada');
+    if (!(await confirmDialog('¿Borrar todo?', `Se borrará todo lo de la capa «${layer.name}» en la cara ${currentIndex + 1}. Podrás deshacerlo.`, 'Borrar', true))) return;
+    page.strokes = page.strokes.filter((s) => s.layer !== layer.id);
+    page.objects = page.objects.filter((o) => o.layer !== layer.id);
+    ed.commit({ pageId: page.id, removed: strokes, added: [], objRemoved: objects, objAdded: [] });
   }
 
-  /** Borra la predicción anterior y repinta lo que había debajo (incluido el trazo en curso). */
-  function clearPrediction(a: Active) {
-    if (!a.predClip || !a.stroke) return;
-    const clip = a.predClip;
-    a.predClip = null;
-    a.view.restore(clip);
-    const p = a.stroke.pts;
-    const ctx = a.view.ctx!;
-    for (let i = 1; i < a.drawn; i++) {
-      const x = p[i * 3], y = p[i * 3 + 1], px = p[i * 3 - 3], py = p[i * 3 - 2];
-      if (Math.max(x, px) >= clip[0] && Math.min(x, px) <= clip[2] && Math.max(y, py) >= clip[1] && Math.min(y, py) <= clip[3]) {
-        drawLiveSegment(ctx, a.stroke, i, a.view.scale, i + 1);
-      }
-    }
-  }
-
-  function drawPrediction(a: Active, predicted: InputPoint[]) {
-    if (!a.stroke || a.overlay || a.stab > 0 || !predicted.length || !a.view.ctx) return;
-    const s = a.stroke;
-    const k = s.pts.length;
-    const lx = s.pts[k - 3], ly = s.pts[k - 2], lp = s.pts[k - 1];
-    const tail: Stroke = { ...s, pts: [lx, ly, lp] };
-    let x0 = lx, y0 = ly, x1 = lx, y1 = ly;
-    for (const q of predicted.slice(0, 3)) {
-      let [x, y] = a.view.toMm(q.clientX, q.clientY);
-      const d = Math.hypot(x - lx, y - ly);
-      if (d > MAX_PREDICT_MM) {
-        x = lx + ((x - lx) * MAX_PREDICT_MM) / d;
-        y = ly + ((y - ly) * MAX_PREDICT_MM) / d;
-      }
-      tail.pts.push(x, y, lp);
-      x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y);
-    }
-    if (tail.pts.length < 6) return;
-    drawLiveSegment(a.view.ctx, tail, 1, a.view.scale);
-    const m = s.width * 1.6 + 0.6;
-    a.predClip = [x0 - m, y0 - m, x1 + m, y1 + m];
-  }
-
-  function addPoint(a: Active, x: number, y: number, pressure: number) {
-    const s = a.stroke!;
-    if (a.stab > 0) {
-      // Estabilización: el trazo sigue al lápiz con un poco de inercia.
-      a.raw = [x, y, pressure];
-      const f = 1 - a.stab * 0.85;
-      const [sx, sy] = a.smooth ?? [x, y];
-      x = sx + (x - sx) * f;
-      y = sy + (y - sy) * f;
-      a.smooth = [x, y];
-    }
-    const k = s.pts.length;
-    if (Math.abs(s.pts[k - 3] - x) < 0.02 && Math.abs(s.pts[k - 2] - y) < 0.02) return;
-    s.pts.push(round2(x), round2(y), round3(pressure));
-  }
-
-  function liveDraw(a: Active) {
-    const s = a.stroke!;
-    if (a.ctx && s.pts.length / 3 > a.drawn) {
-      drawLiveSegment(a.ctx, s, a.drawn, a.view.scale);
-      a.drawn = s.pts.length / 3;
-    }
-  }
-
+  // ---------- Entrada: lápiz y dedo ----------
   const router = new PointerRouter(
-    scroller,
+    wrap,
     {
-      start(target, p, override) {
-        const slot = target.closest('.page-slot') as HTMLElement | null;
-        const view = slot ? views.get(slot.dataset.id!) : undefined;
-        if (!view || !view.mounted) return false;
-        document.querySelectorAll('.popover').forEach((x) => x.remove());
-        view.freezeRect();
-        const mode: StrokeMode = override ?? (tool === 'pen' ? 'draw' : settings.eraserMode === 'stroke' ? 'erase' : 'erasePartial');
-        const [x, y] = view.toMm(p.clientX, p.clientY);
-        if (mode === 'draw') {
-          const pen = activePen();
-          const stroke: Stroke = {
-            id: uid(),
-            tool: pen.tool,
-            color: pen.color,
-            width: pen.width,
-            opacity: pen.opacity,
-            sens: pen.sens,
-            pts: [round2(x), round2(y), round3(p.pressure)],
-            t0: Date.now(),
-            t1: Date.now(),
-          };
-          const overlay = pen.opacity < 0.999 || pen.tool === 'highlighter';
-          const ctx = overlay ? view.showOverlay(pen.opacity, pen.tool === 'highlighter') : view.ctx;
-          active = { view, mode, stroke, drawn: 0, ctx, overlay, stab: pen.stability, smooth: [x, y], predClip: null };
-          liveDraw(active);
-        } else {
-          const change: Change = { pageId: view.page.id, removed: [], added: [] };
-          active = { view, mode, change, drawn: 0, last: [x, y], overlay: false, stab: 0, predClip: null };
-          showRing(p, view);
-          eraseAt(view, change, x, y, mode === 'erasePartial');
-        }
-        return true;
+      start(target, p, override, pointerType) {
+        if ((target as Element).closest?.('.no-ink, .sel-box, .ruler, .popover, .text-edit')) return false;
+        if (reading && !(presenting && tool === 'laser')) return false;
+        const view = viewAt(p.clientX, p.clientY);
+        if (!view) return false;
+        closePopovers();
+        return tools.start(view, p, override, pointerType === 'pen');
       },
-      move(points, predicted) {
-        const a = active;
-        if (!a) return;
-        const { view } = a;
-        if (a.mode === 'draw') {
-          clearPrediction(a);
-          for (const p of points) {
-            const [x, y] = view.toMm(p.clientX, p.clientY);
-            addPoint(a, x, y, p.pressure);
-          }
-          liveDraw(a);
-          if (settings.prediction) drawPrediction(a, predicted);
-        } else if (points.length) {
-          const step = Math.max(0.3, settings.eraserSize / 4);
-          for (const p of points) {
-            const [x, y] = view.toMm(p.clientX, p.clientY);
-            const [lx, ly] = a.last ?? [x, y];
-            const n = Math.max(1, Math.ceil(Math.hypot(x - lx, y - ly) / step));
-            for (let k = 1; k <= n; k++) {
-              eraseAt(view, a.change!, lx + ((x - lx) * k) / n, ly + ((y - ly) * k) / n, a.mode === 'erasePartial');
-            }
-            a.last = [x, y];
-          }
-          showRing(points[points.length - 1], view);
-        }
-      },
-      end() {
-        const a = active;
-        if (!a) return;
-        active = null;
-        const { view } = a;
-        view.unfreezeRect();
-        if (a.mode === 'draw') {
-          const s = a.stroke!;
-          a.predClip = null;
-          if (a.stab > 0 && a.raw) s.pts.push(round2(a.raw[0]), round2(a.raw[1]), round3(a.raw[2]));
-          s.t1 = Date.now();
-          view.page.strokes.push(s);
-          history.push({ pageId: view.page.id, removed: [], added: [s] });
-          if (a.overlay) view.hideOverlay();
-          view.redraw();
-          markDirty(view.page.id);
-          maybeAutoAdd(view, s);
-        } else {
-          ring.hidden = true;
-          const c = a.change!;
-          if (c.removed.length || c.added.length) {
-            history.push(c);
-            markDirty(view.page.id);
-          }
-          view.redraw();
-        }
-      },
-      cancel() {
-        const a = active;
-        if (!a) return;
-        active = null;
-        a.view.unfreezeRect();
-        ring.hidden = true;
-        if (a.mode !== 'draw' && a.change) {
-          const c = a.change;
-          const ids = new Set(c.added.map((s) => s.id));
-          a.view.page.strokes = a.view.page.strokes.filter((s) => !ids.has(s.id)).concat(c.removed);
-        }
-        if (a.overlay) a.view.hideOverlay();
-        a.view.redraw();
-      },
+      move: (pts, pred) => tools.move(pts, pred),
+      end: () => tools.end(),
+      cancel: () => tools.cancel(),
       penButtonUndo: () => undo(),
       toggleTool: () => {
-        setTool(tool === 'pen' ? 'eraser' : 'pen');
+        setTool(tool === 'eraser' ? prevTool : 'eraser');
         flashTool();
       },
       pinchStart() {
@@ -691,14 +798,20 @@ export async function renderEditor(root: HTMLElement, [id]: string[]) {
         column.style.transformOrigin = '0 0';
       },
       pinchMove(p) {
-        applyPinchPreview(p);
+        const z0 = pinchState?.zoom0 ?? zoom;
+        const s = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, z0 * p.scale)) / z0;
+        const r = scroller.getBoundingClientRect();
+        const ox = scroller.scrollLeft + p.startX - r.left - column.offsetLeft;
+        const oy = scroller.scrollTop + p.startY - r.top - column.offsetTop;
+        column.style.transformOrigin = `${ox}px ${oy}px`;
+        column.style.transform = `translate(${p.midX - p.startX}px, ${p.midY - p.startY}px) scale(${s})`;
+        zoomLabel.textContent = `${Math.round(z0 * s * 100)} %`;
       },
       pinchEnd(p) {
         column.style.transform = '';
         const z0 = pinchState?.zoom0 ?? zoom;
         pinchState = null;
         const target = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, z0 * p.scale));
-        // Punto del contenido que estaba bajo los dedos al empezar.
         const r = scroller.getBoundingClientRect();
         const contentX = (scroller.scrollLeft + p.startX - r.left) / scroller.scrollWidth;
         const contentY = (scroller.scrollTop + p.startY - r.top) / scroller.scrollHeight;
@@ -709,41 +822,71 @@ export async function renderEditor(root: HTMLElement, [id]: string[]) {
         updateCounter();
       },
     },
-    { fingerDraws: () => settings.fingerDraws, penButton: () => settings.penButton, prediction: () => settings.prediction },
+    { fingerDraws: () => settings.fingerDraws && !reading, penButton: () => settings.penButton, prediction: () => settings.prediction },
   );
-
   let pinchState: { zoom0: number } | null = null;
-  function applyPinchPreview(p: PinchInfo) {
-    const z0 = pinchState?.zoom0 ?? zoom;
-    const s = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, z0 * p.scale)) / z0;
-    const r = scroller.getBoundingClientRect();
-    // Origen = punto bajo los dedos al empezar, en coordenadas de la columna.
-    const ox = scroller.scrollLeft + p.startX - r.left - column.offsetLeft;
-    const oy = scroller.scrollTop + p.startY - r.top - column.offsetTop;
-    column.style.transformOrigin = `${ox}px ${oy}px`;
-    column.style.transform = `translate(${p.midX - p.startX}px, ${p.midY - p.startY}px) scale(${s})`;
-    zoomLabel.textContent = `${Math.round(z0 * s * 100)} %`;
-  }
 
-  const toolFlash = h('div', { class: 'tool-flash', hidden: true });
+  // Tocar una cinta con el dedo la destapa (el dedo no escribe).
+  scroller.addEventListener('click', (e) => {
+    if ((e as PointerEvent).pointerType === 'pen') return;
+    const v = viewAt(e.clientX, e.clientY);
+    if (!v) return;
+    const [x, y] = v.toMm(e.clientX, e.clientY);
+    const t = tools.tapeAt(v, x, y);
+    if (t) tools.toggleTape(v, t);
+  });
+
   let flashTimer = 0;
   function flashTool() {
-    toolFlash.innerHTML = tool === 'pen' ? penIcon(activePen().tool, activePen().color, 34) + '<span>Pluma</span>' : icon('eraser', 30) + '<span>Goma</span>';
+    toolFlash.innerHTML = tool === 'eraser' ? icon('eraser', 30) + '<span>Goma</span>' : penIcon(activePen().tool, activePen().color, 34) + '<span>Pluma</span>';
     toolFlash.hidden = false;
     clearTimeout(flashTimer);
     flashTimer = window.setTimeout(() => (toolFlash.hidden = true), 700);
   }
 
-  function maybeAutoAdd(view: PageView, s: Stroke) {
-    if (!nb.autoAddPage) return;
-    const idx = pages.indexOf(view.page);
-    if (idx !== pages.length - 1) return;
-    let maxY = 0;
-    for (let i = 1; i < s.pts.length; i += 3) maxY = Math.max(maxY, s.pts[i]);
-    if (maxY > view.page.heightMm * AUTO_ADD_ZONE) {
+  function maybeAutoAdd(page: Page, box: [number, number, number, number]) {
+    if (!nb.autoAddPage || page.bg) return;
+    if (pages.indexOf(page) !== pages.length - 1) return;
+    if (box[3] > page.heightMm * AUTO_ADD_ZONE) {
       void addPage(pages.length, false);
       toast('Cara nueva añadida al final');
     }
+  }
+
+  /** Lienzo infinito: si escribes cerca de un borde, el lienzo crece por ese lado. */
+  function maybeGrow(page: Page, box: [number, number, number, number]) {
+    const d = { left: box[0] < EDGE_MM, top: box[1] < EDGE_MM, right: box[2] > page.widthMm - EDGE_MM, bottom: box[3] > page.heightMm - EDGE_MM };
+    if (d.left || d.top || d.right || d.bottom) growCanvas(page, d);
+  }
+
+  function growCanvas(page: Page, d: { left?: boolean; top?: boolean; right?: boolean; bottom?: boolean }) {
+    const before = pageMeta(page);
+    const dx = d.left ? GROW_MM : 0, dy = d.top ? GROW_MM : 0;
+    let removed: Stroke[] = [], added: Stroke[] = [];
+    let objRemoved = [] as Page['objects'], objAdded = [] as Page['objects'];
+    if (dx || dy) {
+      removed = page.strokes;
+      added = page.strokes.map((s) => {
+        const pts = s.pts.slice();
+        for (let i = 0; i < pts.length; i += 3) {
+          pts[i] = round2(pts[i] + dx);
+          pts[i + 1] = round2(pts[i + 1] + dy);
+        }
+        return { ...s, pts };
+      });
+      objRemoved = page.objects;
+      objAdded = page.objects.map((o) => ({ ...o, x: o.x + dx, y: o.y + dy }));
+      page.strokes = added;
+      page.objects = objAdded;
+    }
+    page.widthMm += (d.left ? GROW_MM : 0) + (d.right ? GROW_MM : 0);
+    page.heightMm += (d.top ? GROW_MM : 0) + (d.bottom ? GROW_MM : 0);
+    const keepL = scroller.scrollLeft, keepT = scroller.scrollTop;
+    ed.commit({ pageId: page.id, removed, added, objRemoved, objAdded, meta: { before, after: pageMeta(page) } });
+    const k = basePxPerMm() * zoom;
+    scroller.scrollLeft = keepL + dx * k;
+    scroller.scrollTop = keepT + dy * k;
+    updateVisible();
   }
 
   // ---------- Deshacer / rehacer ----------
@@ -754,8 +897,11 @@ export async function renderEditor(root: HTMLElement, [id]: string[]) {
   history.onChange = refreshHistoryButtons;
   function afterHistory(pageId: string | null) {
     if (!pageId) return;
-    views.get(pageId)?.redraw();
+    sel.clear();
+    layout();
+    redrawPage(pageId);
     markDirty(pageId);
+    schedulePanel();
     const i = pages.findIndex((p) => p.id === pageId);
     const r = views.get(pageId)?.el.getBoundingClientRect();
     const sr = scroller.getBoundingClientRect();
@@ -764,13 +910,34 @@ export async function renderEditor(root: HTMLElement, [id]: string[]) {
   const undo = () => afterHistory(history.undo(pageMap));
   const redo = () => afterHistory(history.redo(pageMap));
   const onKey = (e: KeyboardEvent) => {
+    const t = e.target as HTMLElement;
+    if (t && (t.tagName === 'TEXTAREA' || t.tagName === 'INPUT')) return;
+    if (presenting && ['ArrowRight', 'ArrowDown', 'PageDown', ' '].includes(e.key)) {
+      e.preventDefault();
+      return scrollToPage(Math.min(pages.length - 1, currentIndex + 1), true);
+    }
+    if (presenting && ['ArrowLeft', 'ArrowUp', 'PageUp'].includes(e.key)) {
+      e.preventDefault();
+      return scrollToPage(Math.max(0, currentIndex - 1), true);
+    }
+    if (e.key === 'Escape') {
+      if (presenting) return togglePresentation(false);
+      sel.clear();
+    }
+    if ((e.key === 'Delete' || e.key === 'Backspace') && sel.active) return sel.remove();
     if (!(e.ctrlKey || e.metaKey)) return;
-    if (e.key.toLowerCase() === 'z' && !e.shiftKey) {
+    const k = e.key.toLowerCase();
+    if (k === 'z' && !e.shiftKey) {
       e.preventDefault();
       undo();
-    } else if (e.key.toLowerCase() === 'y' || (e.key.toLowerCase() === 'z' && e.shiftKey)) {
+    } else if (k === 'y' || (k === 'z' && e.shiftKey)) {
       e.preventDefault();
       redo();
+    } else if (k === 'c' && sel.active) sel.copy();
+    else if (k === 'x' && sel.active) sel.cut();
+    else if (k === 'v') {
+      const v = ed.currentView();
+      if (v) pasteClipboard(ed, v, sel);
     }
   };
   window.addEventListener('keydown', onKey);
@@ -790,7 +957,10 @@ export async function renderEditor(root: HTMLElement, [id]: string[]) {
 
   async function duplicatePage(i: number) {
     const src = pages[i];
-    const p: Page = { ...structuredClone(src), id: uid(), strokes: src.strokes.map((s) => ({ ...structuredClone(s), id: uid() })) };
+    const p: Page = structuredClone(src);
+    p.id = uid();
+    p.strokes = src.strokes.map((s) => ({ ...structuredClone(s), id: uid() }));
+    p.objects = src.objects.map((o) => ({ ...structuredClone(o), id: uid() }));
     pages.splice(i + 1, 0, p);
     pageMap.set(p.id, p);
     nb.pageIds = pages.map((x) => x.id);
@@ -832,17 +1002,14 @@ export async function renderEditor(root: HTMLElement, [id]: string[]) {
     const page = pages[i];
     const state: PickerState = { template: page.template, widthMm: page.widthMm, heightMm: page.heightMm, paperColor: page.paperColor };
     const picker = templatePicker(state, paper(), () => {});
-    const all = h('input', { type: 'checkbox' });
-    const asDefault = h('input', { type: 'checkbox' });
+    const all = h('input', { type: 'checkbox' }) as HTMLInputElement;
+    const asDefault = h('input', { type: 'checkbox' }) as HTMLInputElement;
     const r = await openDialog(
       `Papel de la cara ${i + 1}`,
-      h(
-        'div',
-        {},
+      h('div', {},
         h('div', { class: 'nn-gallery single' }, picker.el),
         h('label', { class: 'check' }, all, h('span', {}, 'Aplicar a todas las caras del cuaderno')),
-        h('label', { class: 'check' }, asDefault, h('span', {}, 'Usar también para las caras nuevas')),
-      ),
+        h('label', { class: 'check' }, asDefault, h('span', {}, 'Usar también para las caras nuevas'))),
       [{ label: 'Cancelar', value: 'no' }, { label: 'Aplicar', kind: 'primary', value: 'ok' }],
       'wide',
     );
@@ -850,15 +1017,20 @@ export async function renderEditor(root: HTMLElement, [id]: string[]) {
     const targets = all.checked ? pages : [page];
     targets.forEach((p) => {
       p.template = state.template;
-      views.get(p.id)?.redraw();
+      p.paperColor = state.paperColor;
+      redrawPage(p.id);
     });
-    if (asDefault.checked) nb.defaultTemplate = state.template;
+    if (asDefault.checked) {
+      nb.defaultTemplate = state.template;
+      nb.paperColor = state.paperColor;
+    }
     await repo.savePagesAndNotebook(nb, targets);
     renderPanel();
   }
 
   function rebuild() {
     const top = scroller.scrollTop;
+    sel.clear();
     buildColumn();
     scroller.scrollTop = top;
     renderPanel();
@@ -866,18 +1038,27 @@ export async function renderEditor(root: HTMLElement, [id]: string[]) {
   }
 
   // ---------- Panel de caras (miniaturas) ----------
+  let panelTimer = 0;
+  function schedulePanel() {
+    if (panel.hidden) return;
+    clearTimeout(panelTimer);
+    panelTimer = window.setTimeout(renderPanel, 800);
+  }
   function renderPanel() {
     if (panel.hidden) return;
-    panel.replaceChildren(h('div', { class: 'panel-head' }, h('strong', {}, `${pages.length} caras · ${Math.ceil(pages.length / 2)} folios`), iconButton('close', 'Cerrar panel', () => togglePanel(false))));
+    const unit = infinite ? 'lienzos' : 'caras';
+    panel.replaceChildren(h('div', { class: 'panel-head' }, h('strong', {}, infinite ? `${pages.length} ${unit}` : `${pages.length} caras · ${Math.ceil(pages.length / 2)} folios`), iconButton('close', 'Cerrar panel', () => togglePanel(false))));
     const list = h('div', { class: 'thumbs' });
     pages.forEach((p, i) => {
       const tw = 105;
-      const c = h('canvas', { class: 'thumb', width: tw * 2, height: Math.round((tw * 2 * p.heightMm) / p.widthMm) });
-      c.style.height = `${(tw * p.heightMm) / p.widthMm}px`;
+      const th = Math.min(220, (tw * p.heightMm) / p.widthMm);
+      const sc = Math.min((tw * 2) / p.widthMm, (th * 2) / p.heightMm);
+      const c = h('canvas', { class: 'thumb', width: Math.round(p.widthMm * sc), height: Math.round(p.heightMm * sc) });
+      c.style.width = `${(p.widthMm * sc) / 2}px`;
+      c.style.height = `${(p.heightMm * sc) / 2}px`;
       const ctx = c.getContext('2d')!;
-      const sc = c.width / p.widthMm;
       drawTemplate(ctx, p, paper(), sc);
-      drawStrokes(ctx, p.strokes, sc, false);
+      drawContent(ctx, p, sc);
       const more = iconButton('more', `Opciones de la cara ${i + 1}`, (e) => {
         e.stopPropagation();
         popupMenu(more, [
@@ -889,9 +1070,7 @@ export async function renderEditor(root: HTMLElement, [id]: string[]) {
           { label: 'Borrar cara', icon: 'trash', danger: true, action: () => deletePage(i) },
         ]);
       });
-      list.append(
-        h('div', { class: `thumb-item${i === currentIndex ? ' current' : ''}`, onclick: () => scrollToPage(i, true) }, c, h('div', { class: 'thumb-foot' }, h('span', {}, `Cara ${i + 1}`), more)),
-      );
+      list.append(h('div', { class: `thumb-item${i === currentIndex ? ' current' : ''}`, onclick: () => scrollToPage(i, true) }, c, h('div', { class: 'thumb-foot' }, h('span', {}, `${infinite ? 'Lienzo' : 'Cara'} ${i + 1}`), more)));
     });
     panel.append(list);
   }
@@ -906,6 +1085,119 @@ export async function renderEditor(root: HTMLElement, [id]: string[]) {
     });
   }
 
+  // ---------- Modos ----------
+  function applyComfort() {
+    comfortLayer.hidden = !settings.comfort;
+    wrap.classList.toggle('invert', settings.invert);
+    document.documentElement.dataset.theme = settings.theme;
+  }
+
+  function toggleReading(on = !reading) {
+    reading = on;
+    sel.clear();
+    finishTextEdit();
+    root.classList.toggle('reading', on);
+    readBtn.classList.toggle('on', on);
+    requestAnimationFrame(() => (layout(), updateCounter()));
+    if (on && !presenting) toast('Modo lectura: no se escribe. El lápiz y el dedo pasan las páginas.');
+  }
+
+  const presentBar = h('div', { class: 'present-bar no-ink', hidden: true });
+  let toolBeforePresent: Tool = 'pen';
+  let zoomBeforePresent = 1;
+  function togglePresentation(on = !presenting) {
+    presenting = on;
+    root.classList.toggle('presenting', on);
+    presentBar.hidden = !on;
+    if (on) {
+      toolBeforePresent = tool;
+      zoomBeforePresent = zoom;
+      toggleReading(true);
+      tool = 'laser';
+      const el = document.documentElement as any;
+      void Promise.resolve(el.requestFullscreen?.()).catch(() => {});
+      requestAnimationFrame(() => {
+        // Que la cara entera quepa en la pantalla.
+        const p = pages[currentIndex];
+        const fit = Math.min((scroller.clientHeight - 8) / (p.heightMm * basePxPerMm()), (scroller.clientWidth - 16) / (p.widthMm * basePxPerMm()));
+        zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, fit));
+        layout();
+        scrollToPage(currentIndex);
+      });
+      const nav = (d: number) => scrollToPage(Math.max(0, Math.min(pages.length - 1, currentIndex + d)), true);
+      presentBar.replaceChildren(
+        iconButton('left', 'Anterior', () => nav(-1)),
+        h('span', { class: 'present-count' }),
+        iconButton('right', 'Siguiente', () => nav(1)),
+        iconButton('laser', 'Puntero láser', () => (tool = 'laser')),
+        iconButton('close', 'Salir de la presentación', () => togglePresentation(false)),
+      );
+      toast('Presentación: usa las flechas o desliza. El lápiz es un puntero láser.');
+    } else {
+      if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+      toggleReading(false);
+      tool = toolBeforePresent;
+      zoom = zoomBeforePresent;
+      renderTools();
+      requestAnimationFrame(() => (layout(), scrollToPage(currentIndex)));
+    }
+  }
+
+  // ---------- Reconocimiento de escritura ----------
+  async function recognizePage(i: number) {
+    if (!inkAvailable()) {
+      await openDialog('Escritura a texto', h('p', {}, 'Convertir la escritura en texto funciona en la app instalada (APK), sin internet y gratis. En la versión web no hay un reconocedor gratuito sin conexión.'), [{ label: 'Entendido', kind: 'primary', value: 'ok' }]);
+      return;
+    }
+    const page = pages[i];
+    const rows = linesOf(page.strokes, paper().lineSpacing);
+    if (!rows.length) return toast('No hay nada escrito en esta cara');
+    toast('Reconociendo la escritura…', 8000);
+    const out: string[] = [];
+    try {
+      for (const r of rows) out.push(await recognizeStrokes(r, settings.recognitionLang));
+    } catch (e) {
+      return toast((e as Error).message, 6000);
+    }
+    const text = out.filter(Boolean).join('\n');
+    page.ocr = { text, at: Date.now() };
+    markDirty(page.id);
+    const ta = h('textarea', { class: 'input ocr-text', rows: 12 }) as HTMLTextAreaElement;
+    ta.value = text;
+    const r = await openDialog(`Texto de la cara ${i + 1}`, h('div', {}, h('p', { class: 'muted small' }, 'Revisa el texto. Ya se puede buscar desde la biblioteca.'), ta),
+      [{ label: 'Cerrar', value: 'no' }, { label: 'Copiar', value: 'copy' }, { label: 'Poner como cuadro de texto', kind: 'primary', value: 'insert' }], 'wide');
+    if (r === 'copy') {
+      await navigator.clipboard?.writeText(ta.value).then(() => toast('Texto copiado'), () => toast('No se pudo copiar'));
+    } else if (r === 'insert') {
+      const layer = activeLayer(page);
+      const pp = paper();
+      const t = { type: 'text' as const, id: uid(), layer: layer.id, x: pp.marginLeft, y: pp.marginTop, w: page.widthMm - pp.marginLeft - pp.marginRight, h: 20, t0: Date.now(), text: ta.value, size: settings.textSize, color: '#111111', bold: false, italic: false, align: 'left' as const, bg: '#FFFFFF' };
+      t.h = textHeight(t);
+      page.objects.push(t);
+      ed.commit({ pageId: page.id, removed: [], added: [], objRemoved: [], objAdded: [t] });
+    }
+  }
+
+  async function recognizeNotebook() {
+    if (!inkAvailable()) return recognizePage(currentIndex);
+    let n = 0;
+    toast('Reconociendo todo el cuaderno para poder buscar…', 10000);
+    try {
+      for (const p of pages) {
+        const rows = linesOf(p.strokes, paper().lineSpacing);
+        if (!rows.length) continue;
+        const out: string[] = [];
+        for (const r of rows) out.push(await recognizeStrokes(r, settings.recognitionLang));
+        p.ocr = { text: out.filter(Boolean).join('\n'), at: Date.now() };
+        markDirty(p.id);
+        n++;
+      }
+    } catch (e) {
+      return toast((e as Error).message, 6000);
+    }
+    toast(`Listo: ${n} caras reconocidas. Ya puedes buscar su texto en la biblioteca.`, 5000);
+  }
+
   // ---------- Diálogos ----------
   async function goToDialog() {
     const v = await promptDialog('Ir a la cara', `Número de cara (1 a ${pages.length})`, String(currentIndex + 1));
@@ -914,57 +1206,13 @@ export async function renderEditor(root: HTMLElement, [id]: string[]) {
     if (n >= 1 && n <= pages.length) scrollToPage(n - 1, true);
   }
 
-  async function exportPdfDialog() {
-    const range = h('input', { class: 'input', type: 'text', placeholder: 'Ej.: 1-4, 7' });
-    const choice = (v: string, label: string, checked = false) =>
-      h('label', { class: 'check' }, h('input', { type: 'radio', name: 'rng', value: v, checked }), h('span', {}, label));
-    const body = h(
-      'div',
-      { class: 'export' },
-      choice('all', `Todo el cuaderno (${pages.length} caras)`, true),
-      choice('current', `Solo la cara actual (${currentIndex + 1})`),
-      choice('range', 'Unas caras concretas:'),
-      range,
-      h('p', { class: 'muted small' }, 'El rayado sale siempre en negro para que la impresora lo marque bien. El grosor se cambia en Ajustes › Papel.'),
-    );
-    range.addEventListener('focus', () => ((body.querySelector('input[value=range]') as HTMLInputElement).checked = true));
-    const r = await openDialog('Exportar a PDF', body, [
-      { label: 'Cancelar', value: 'no' },
-      { label: 'Exportar PDF', kind: 'primary', value: 'ok' },
-    ]);
-    if (r !== 'ok') return;
-    await flush();
-    const which = (body.querySelector('input[name=rng]:checked') as HTMLInputElement).value;
-    // El generador de PDF se carga solo cuando hace falta (la app arranca más rápido).
-    const { pagesToPdf, parseRange } = await import('../export/pdf');
-    let idx = pages.map((_, i) => i);
-    if (which === 'current') idx = [currentIndex];
-    if (which === 'range') idx = parseRange(range.value, pages.length);
-    if (!idx.length) {
-      toast('No has indicado ninguna cara válida');
-      return;
-    }
-    toast('Preparando el PDF…');
-    try {
-      const blob = await pagesToPdf(idx.map((i) => pages[i]), { title: nb.title, paper: paper(), numbers: idx.map((i) => i + 1) });
-      await saveFile(blob, `${safeFileName(nb.title)}.pdf`);
-    } catch (e) {
-      toast('No se pudo crear el PDF: ' + (e as Error).message, 6000);
-    }
-  }
-
   async function notebookSettingsDialog() {
     let color = nb.cover.color;
-    const title = h('input', { class: 'input', type: 'text', value: nb.title });
-    const subtitle = h('input', { class: 'input', type: 'text', value: nb.cover.subtitle });
-    const tpl = h(
-      'select',
-      { class: 'input' },
-      ...CATEGORIES.map((cat) =>
-        h('optgroup', { label: cat }, ...TEMPLATES.filter((t) => t.category === cat).map((t) => h('option', { value: t.id, selected: nb.defaultTemplate === t.id }, t.name))),
-      ),
-    );
-    const auto = h('input', { type: 'checkbox', checked: nb.autoAddPage });
+    const title = h('input', { class: 'input', type: 'text', value: nb.title }) as HTMLInputElement;
+    const subtitle = h('input', { class: 'input', type: 'text', value: nb.cover.subtitle }) as HTMLInputElement;
+    const tpl = h('select', { class: 'input' },
+      ...CATEGORIES.map((cat) => h('optgroup', { label: cat }, ...TEMPLATES.filter((t) => t.category === cat).map((t) => h('option', { value: t.id, selected: nb.defaultTemplate === t.id }, t.name))))) as HTMLSelectElement;
+    const auto = h('input', { type: 'checkbox', checked: nb.autoAddPage }) as HTMLInputElement;
     const swatches = h('div', { class: 'swatches' });
     const prevBox = h('div', {});
     const refresh = () => {
@@ -986,24 +1234,14 @@ export async function renderEditor(root: HTMLElement, [id]: string[]) {
     title.addEventListener('input', refresh);
     subtitle.addEventListener('input', refresh);
     refresh();
-    const r = await openDialog(
-      'Ajustes del cuaderno',
-      h(
-        'div',
-        { class: 'new-nb' },
-        prevBox,
-        h(
-          'div',
-          { class: 'fields' },
-          h('label', { class: 'field' }, h('span', {}, 'Título'), title),
-          h('label', { class: 'field' }, h('span', {}, 'Subtítulo de la portada'), subtitle),
-          h('div', { class: 'field' }, h('span', {}, 'Color de la portada'), swatches),
-          h('label', { class: 'field' }, h('span', {}, 'Papel para las caras nuevas'), tpl),
-          h('label', { class: 'check' }, auto, h('span', {}, 'Añadir una cara nueva al llegar al final de la última')),
-        ),
-      ),
-      [{ label: 'Cancelar', value: 'no' }, { label: 'Guardar', kind: 'primary', value: 'ok' }],
-    );
+    const r = await openDialog('Ajustes del cuaderno',
+      h('div', { class: 'new-nb' }, prevBox, h('div', { class: 'fields' },
+        h('label', { class: 'field' }, h('span', {}, 'Título'), title),
+        h('label', { class: 'field' }, h('span', {}, 'Subtítulo de la portada'), subtitle),
+        h('div', { class: 'field' }, h('span', {}, 'Color de la portada'), swatches),
+        h('label', { class: 'field' }, h('span', {}, 'Papel para las caras nuevas'), tpl),
+        infinite ? null : h('label', { class: 'check' }, auto, h('span', {}, 'Añadir una cara nueva al llegar al final de la última')))),
+      [{ label: 'Cancelar', value: 'no' }, { label: 'Guardar', kind: 'primary', value: 'ok' }]);
     if (r !== 'ok') return;
     nb.title = title.value.trim() || 'Sin título';
     nb.cover = { color, subtitle: subtitle.value };
@@ -1015,9 +1253,8 @@ export async function renderEditor(root: HTMLElement, [id]: string[]) {
 
   function toggleFullscreen() {
     const d = document as any;
-    if (document.fullscreenElement || d.webkitFullscreenElement) {
-      void (document.exitFullscreen?.() ?? d.webkitExitFullscreen?.());
-    } else {
+    if (document.fullscreenElement || d.webkitFullscreenElement) void (document.exitFullscreen?.() ?? d.webkitExitFullscreen?.());
+    else {
       const el = document.documentElement as any;
       const req = el.requestFullscreen ?? el.webkitRequestFullscreen;
       if (req) Promise.resolve(req.call(el)).catch(() => toast('Este dispositivo no permite la pantalla completa aquí'));
@@ -1025,89 +1262,118 @@ export async function renderEditor(root: HTMLElement, [id]: string[]) {
     }
   }
 
+  function viewMenu(anchor: HTMLElement) {
+    popupMenu(anchor, [
+      { label: reading ? 'Salir del modo lectura' : 'Modo lectura', icon: 'book', action: () => toggleReading() },
+      { label: 'Modo presentación', icon: 'present', action: () => togglePresentation(true) },
+      { label: settings.theme === 'dark' ? 'Tema claro' : 'Tema oscuro', icon: settings.theme === 'dark' ? 'sun' : 'moon', action: () => ((settings.theme = settings.theme === 'dark' ? 'light' : 'dark'), saveSettings(), applyComfort()) },
+      { label: settings.comfort ? 'Quitar el confort visual' : 'Confort visual (tono cálido)', icon: 'comfort', action: () => ((settings.comfort = !settings.comfort), saveSettings(), applyComfort()) },
+      { label: settings.invert ? 'Colores normales' : 'Invertir colores de las caras', icon: 'invert', action: () => ((settings.invert = !settings.invert), saveSettings(), applyComfort()) },
+      { label: 'Pantalla completa', icon: 'expand', action: () => toggleFullscreen() },
+      { label: 'Temporizador', icon: 'timer', action: () => timer.menu(anchor) },
+    ]);
+  }
+
   // ---------- Barra superior ----------
   const titleEl = h('button', { class: 'nb-title', title: 'Ajustes del cuaderno', onclick: () => notebookSettingsDialog() }, nb.title);
   const panelBtn = iconButton('sidebar', 'Lista de caras', () => togglePanel());
+  const readBtn = iconButton('book', 'Modo lectura', () => toggleReading());
+  const viewBtn = iconButton('eye', 'Vista: lectura, presentación, tema, confort', () => viewMenu(viewBtn));
   const moreBtn = iconButton('more', 'Más opciones', () =>
     popupMenu(moreBtn, [
-      { label: 'Exportar a PDF…', icon: 'pdf', action: () => exportPdfDialog() },
-      { label: 'Papel de esta cara…', icon: 'pages', action: () => changeTemplate(currentIndex) },
+      { label: 'Exportar (PDF, PNG, JPEG)…', icon: 'pdf', action: () => exportDialog(nb, pages, currentIndex, paper(), flush) },
+      { label: infinite ? 'Papel del lienzo…' : 'Papel de esta cara…', icon: 'pages', action: () => changeTemplate(currentIndex) },
+      ...(infinite ? [{ label: 'Ampliar el lienzo…', icon: 'infinite', action: () => growDialog() }] : []),
       { label: 'Ir a una cara…', icon: 'search', action: () => goToDialog() },
+      { label: 'Escritura a texto (esta cara)', icon: 'textscan', action: () => recognizePage(currentIndex) },
+      { label: 'Reconocer todo para buscar', icon: 'scan', action: () => recognizeNotebook() },
+      { label: 'Grabaciones de audio', icon: 'mic', action: () => audio.menu(moreBtn) },
+      { label: 'Temporizador', icon: 'timer', action: () => timer.menu(moreBtn) },
+      { label: 'Personalizar la barra…', icon: 'sliders', action: () => customizeToolbar() },
       { label: 'Ajustes del cuaderno…', icon: 'edit', action: () => notebookSettingsDialog() },
       {
         label: 'Copia de seguridad del cuaderno',
         icon: 'download',
         action: async () => {
           await flush();
-          const data = await buildBackup(nb.id);
-          await saveFile(new Blob([JSON.stringify(data)], { type: 'application/json' }), backupFileName('notebook', nb.title));
+          const { blob } = await buildBackupBlob(nb.id);
+          await saveFile(blob, backupFileName('notebook', nb.title));
         },
       },
       { label: 'Ajustes generales', icon: 'settings', action: () => go('#/ajustes') },
     ]),
   );
-  const row1 = h(
-    'div',
-    { class: 'bar-row' },
+
+  async function growDialog() {
+    const page = pages[currentIndex];
+    const r = await openDialog('Ampliar el lienzo', h('p', {}, `Ahora mide ${Math.round(page.widthMm / 10)} × ${Math.round(page.heightMm / 10)} cm. También crece solo cuando escribes cerca de un borde.`),
+      [{ label: 'Cancelar', value: 'no' }, { label: '← Izquierda', value: 'left' }, { label: '↑ Arriba', value: 'top' }, { label: 'Derecha →', value: 'right' }, { label: 'Abajo ↓', value: 'bottom', kind: 'primary' }]);
+    if (r && r !== 'no') growCanvas(page, { [r]: true });
+  }
+
+  const row1 = h('div', { class: 'bar-row' },
     iconButton('back', 'Volver a la biblioteca', () => go('#/')),
     panelBtn,
     titleEl,
     h('div', { class: 'spacer' }),
     counter,
     h('div', { class: 'spacer' }),
+    audio.pill,
+    timer.el,
     status,
-    iconButton('plus', 'Añadir cara después de esta', () => addPage(currentIndex + 1)),
-    iconButton('expand', 'Pantalla completa', () => toggleFullscreen()),
-    iconButton('pdf', 'Exportar a PDF', () => exportPdfDialog()),
+    iconButton('plus', infinite ? 'Añadir lienzo' : 'Añadir cara después de esta', () => addPage(currentIndex + 1)),
+    readBtn,
+    viewBtn,
+    iconButton('pdf', 'Exportar', () => exportDialog(nb, pages, currentIndex, paper(), flush)),
     moreBtn,
   );
-  const row2 = h(
-    'div',
-    { class: 'bar-row tools' },
-    h('div', { class: 'tool-group' }, undoBtn, redoBtn),
-    h('div', { class: 'tool-group scroll-x' }, pensBox, eraserBtn),
-    paletteBox,
-    widthsBox,
-    h('div', { class: 'tool-group' }, fingerBtn),
-  );
   const header = h('header', { class: 'editor-bar' }, row1, row2);
-
-  const body = h('div', { class: 'editor-body' }, panel, h('div', { class: 'scroll-wrap' }, scroller, zoomLabel, toolFlash));
-  root.replaceChildren(header, body, ring);
+  wrap.append(comfortLayer, zoomLabel, toolFlash, mag.panel, audio.player, presentBar);
+  const body = h('div', { class: 'editor-body' }, panel, wrap);
+  root.replaceChildren(header, body, tools.ring);
   root.classList.add('editor-mode');
 
-  setTool('pen');
+  applyComfort();
+  renderTools();
   refreshHistoryButtons();
   buildColumn();
   requestAnimationFrame(() => {
     scrollToPage(currentIndex);
     updateCounter();
+    updateVisible();
   });
 
   const ro = new ResizeObserver(() => {
+    const fl = scroller.scrollLeft / Math.max(1, scroller.scrollWidth);
     const frac = scroller.scrollTop / Math.max(1, scroller.scrollHeight);
     layout();
     scroller.scrollTop = frac * scroller.scrollHeight;
+    scroller.scrollLeft = fl * scroller.scrollWidth;
     updateCounter();
   });
   ro.observe(scroller);
 
   onLeave(async () => {
+    finishTextEdit();
     await flush();
     router.destroy();
-    observer.disconnect();
     ro.disconnect();
+    audio.destroy();
+    timer.destroy();
+    offAsset();
+    offPdf();
     for (const v of views.values()) v.unmount();
+    mag.close();
     document.removeEventListener('visibilitychange', onHide);
     window.removeEventListener('pagehide', flush);
     window.removeEventListener('keydown', onKey);
-    document.querySelectorAll('.popover').forEach((p) => p.remove());
-    root.classList.remove('editor-mode');
+    closePopovers();
+    root.classList.remove('editor-mode', 'reading', 'presenting');
   });
 
   // Para pruebas automáticas.
-  (window as any).__oponotes = { nb, pages, history, flush, settings, setZoom, getZoom: () => zoom, getTool: () => tool };
+  (window as any).__oponotes = {
+    nb, pages, history, flush, settings, setZoom, getZoom: () => zoom, getTool: () => tool, setTool, sel, views, ruler, mag,
+    toggleReading, togglePresentation, growCanvas,
+  };
 }
-
-const round2 = (n: number) => Math.round(n * 100) / 100;
-const round3 = (n: number) => Math.round(n * 1000) / 1000;

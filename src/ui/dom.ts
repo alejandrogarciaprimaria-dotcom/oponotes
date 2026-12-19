@@ -145,3 +145,57 @@ export function closeMenus() {
 export function formatDate(t: number): string {
   return new Date(t).toLocaleDateString('es-ES', { day: 'numeric', month: 'short', year: 'numeric' });
 }
+
+/** Panel emergente junto a un botón (se cierra al tocar fuera). */
+export function popover(anchor: HTMLElement, content: HTMLElement, cls = ''): HTMLElement {
+  closePopovers();
+  const pop = h('div', { class: `popover ${cls}` }, content);
+  document.body.append(pop);
+  const r = anchor.getBoundingClientRect();
+  pop.style.left = `${Math.max(8, Math.min(window.innerWidth - pop.offsetWidth - 8, r.left))}px`;
+  let top = r.bottom + 6;
+  if (top + pop.offsetHeight > window.innerHeight - 8) top = Math.max(8, r.top - pop.offsetHeight - 6);
+  pop.style.top = `${top}px`;
+  const off = (e: Event) => {
+    if (!pop.contains(e.target as Node) && !anchor.contains(e.target as Node)) {
+      pop.remove();
+      document.removeEventListener('pointerdown', off, true);
+    }
+  };
+  setTimeout(() => document.addEventListener('pointerdown', off, true), 0);
+  (pop as any)._off = () => document.removeEventListener('pointerdown', off, true);
+  return pop;
+}
+
+export function closePopovers() {
+  document.querySelectorAll('.popover').forEach((p) => {
+    (p as any)._off?.();
+    p.remove();
+  });
+}
+
+export function slider(label: string, min: number, max: number, step: number, value: number, fmt: (v: number) => string, onInput: (v: number) => void) {
+  const out = h('output', {}, fmt(value));
+  const r = h('input', { type: 'range', min, max, step, value });
+  r.addEventListener('input', () => {
+    const v = parseFloat(r.value);
+    out.textContent = fmt(v);
+    onInput(v);
+  });
+  return h('label', { class: 'field slider' }, h('span', {}, label, out), r);
+}
+
+/** Lista de botones excluyentes (segmentos). */
+export function segmented<T extends string>(options: [T, string][], value: T, onChange: (v: T) => void, cls = 'seg') {
+  const box = h('div', { class: cls });
+  for (const [v, label] of options) {
+    const b = h('button', { type: 'button', class: v === value ? 'on' : '' }, label);
+    b.onclick = () => {
+      box.querySelectorAll('button').forEach((x) => x.classList.remove('on'));
+      b.classList.add('on');
+      onChange(v);
+    };
+    box.append(b);
+  }
+  return box;
+}
