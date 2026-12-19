@@ -75,7 +75,7 @@ jobs:
         run: |
           JAVA=android/app/src/main/java/app/oponotes/notas
           cp native/android/OpoNativePlugin.java native/android/MainActivity.java "$JAVA/"
-          sed -i '/^dependencies {/a\    implementation "com.google.mlkit:digital-ink-recognition:19.0.0"\n    implementation "com.google.android.gms:play-services-auth:21.3.0"' android/app/build.gradle
+          sed -i '/^dependencies {/a\    implementation "com.google.mlkit:digital-ink-recognition:18.1.0"\n    implementation "com.google.android.gms:play-services-auth:21.3.0"' android/app/build.gradle
           MAN=android/app/src/main/AndroidManifest.xml
           grep -q RECORD_AUDIO "$MAN" || sed -i 's#</manifest>#    <uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />\n</manifest>#' "$MAN"
           grep -n "mlkit\|play-services-auth" android/app/build.gradle
