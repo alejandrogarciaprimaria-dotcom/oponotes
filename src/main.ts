@@ -5,13 +5,17 @@ import { registerSW } from 'virtual:pwa-register';
 import { requestPersistence, isNative } from './platform/files';
 import { renderEditor } from './ui/editor-view';
 import { renderLatency } from './ui/latency-view';
-import { renderLibrary, renderTrash } from './ui/library';
+import { renderFavorites, renderFolder, renderLibrary, renderRecent, renderTag, renderTrash } from './ui/library';
 import { route, startRouter } from './ui/router';
 import { renderSettings } from './ui/settings-view';
 import { toast } from './ui/dom';
 
 route(/^\/$/, renderLibrary);
 route(/^\/papelera$/, renderTrash);
+route(/^\/recientes$/, renderRecent);
+route(/^\/favoritos$/, renderFavorites);
+route(/^\/carpeta\/([^/]+)$/, renderFolder);
+route(/^\/etiqueta\/([^/]+)$/, renderTag);
 route(/^\/ajustes$/, renderSettings);
 route(/^\/latencia$/, renderLatency);
 route(/^\/cuaderno\/([^/]+)$/, renderEditor);

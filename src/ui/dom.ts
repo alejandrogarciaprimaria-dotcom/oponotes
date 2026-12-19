@@ -50,9 +50,10 @@ export function openDialog(
   title: string,
   body: Node,
   buttons: { label: string; kind?: 'primary' | 'danger' | 'plain'; value: string }[],
+  extraClass = '',
 ): Promise<string | null> {
   return new Promise((resolve) => {
-    const dlg = h('dialog', { class: 'dlg' });
+    const dlg = h('dialog', { class: `dlg ${extraClass}` });
     const footer = h('div', { class: 'dlg-actions' });
     const finish = (v: string | null) => {
       dlg.close();
