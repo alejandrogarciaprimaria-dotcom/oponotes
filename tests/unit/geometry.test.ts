@@ -4,7 +4,7 @@ import { templateGeometry } from '../../src/editor/templates';
 import { parseRange } from '../../src/export/pdf';
 import { DEFAULT_PAPER, type Stroke } from '../../src/data/types';
 
-const line: Stroke = { id: 'a', tool: 'ballpoint', color: '#000', width: 0.5, opacity: 1, sens: 0.75, pts: [0, 0, 0.5, 10, 0, 0.5, 20, 0, 0.5], t0: 0, t1: 0 };
+const line: Stroke = { id: 'a', layer: 'l', tool: 'ballpoint', color: '#000', width: 0.5, opacity: 1, sens: 0.75, pts: [0, 0, 0.5, 10, 0, 0.5, 20, 0, 0.5], t0: 0, t1: 0 };
 
 describe('geometría', () => {
   it('genera un contorno cerrado', () => {

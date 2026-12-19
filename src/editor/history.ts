@@ -1,12 +1,28 @@
-// Deshacer / rehacer sin límite. Cada acción guarda qué trazos se quitaron
-// y cuáles se añadieron en una página; deshacer hace lo contrario.
+// Deshacer / rehacer sin límite. Cada acción guarda qué trazos y objetos se
+// quitaron y cuáles se añadieron en una cara (y, si cambió, sus capas o su tamaño).
+// Deshacer hace lo contrario. Si un elemento cambia sin cambiar de id
+// (mover, recolorear), se sustituye en su sitio para conservar el orden.
 
-import type { Page, Stroke } from '../data/types';
+import type { Layer, Obj, Page, Stroke } from '../data/types';
+
+export interface PageMeta {
+  layers: Layer[];
+  activeLayer: string;
+  widthMm: number;
+  heightMm: number;
+}
 
 export interface Change {
   pageId: string;
   removed: Stroke[];
   added: Stroke[];
+  objRemoved?: Obj[];
+  objAdded?: Obj[];
+  meta?: { before: PageMeta; after: PageMeta };
+}
+
+export function pageMeta(p: Page): PageMeta {
+  return { layers: structuredClone(p.layers), activeLayer: p.activeLayer, widthMm: p.widthMm, heightMm: p.heightMm };
 }
 
 export class History {
@@ -15,7 +31,7 @@ export class History {
   onChange: () => void = () => {};
 
   push(c: Change) {
-    if (!c.removed.length && !c.added.length) return;
+    if (!c.removed.length && !c.added.length && !c.objRemoved?.length && !c.objAdded?.length && !c.meta) return;
     this.undoStack.push(c);
     this.redoStack = [];
     this.onChange();
@@ -32,7 +48,12 @@ export class History {
   undo(pages: Map<string, Page>): string | null {
     const c = this.undoStack.pop();
     if (!c) return null;
-    apply(pages.get(c.pageId), c.added, c.removed);
+    const p = pages.get(c.pageId);
+    if (p) {
+      p.strokes = applyList(p.strokes, c.added, c.removed);
+      p.objects = applyList(p.objects, c.objAdded ?? [], c.objRemoved ?? []);
+      if (c.meta) Object.assign(p, structuredClone(c.meta.before));
+    }
     this.redoStack.push(c);
     this.onChange();
     return c.pageId;
@@ -41,7 +62,12 @@ export class History {
   redo(pages: Map<string, Page>): string | null {
     const c = this.redoStack.pop();
     if (!c) return null;
-    apply(pages.get(c.pageId), c.removed, c.added);
+    const p = pages.get(c.pageId);
+    if (p) {
+      p.strokes = applyList(p.strokes, c.removed, c.added);
+      p.objects = applyList(p.objects, c.objRemoved ?? [], c.objAdded ?? []);
+      if (c.meta) Object.assign(p, structuredClone(c.meta.after));
+    }
     this.undoStack.push(c);
     this.onChange();
     return c.pageId;
@@ -55,9 +81,17 @@ export class History {
   }
 }
 
-function apply(page: Page | undefined, remove: Stroke[], add: Stroke[]) {
-  if (!page) return;
-  const ids = new Set(remove.map((s) => s.id));
-  page.strokes = page.strokes.filter((s) => !ids.has(s.id));
-  page.strokes.push(...add);
+/** Quita `remove` y pone `add`; si un elemento añadido tiene el id de uno quitado, ocupa su sitio. */
+export function applyList<T extends { id: string }>(list: T[], remove: T[], add: T[]): T[] {
+  const addById = new Map(add.map((a) => [a.id, a]));
+  const removeIds = new Set(remove.map((r) => r.id));
+  const out: T[] = [];
+  for (const it of list) {
+    if (addById.has(it.id)) {
+      out.push(addById.get(it.id)!);
+      addById.delete(it.id);
+    } else if (!removeIds.has(it.id)) out.push(it);
+  }
+  for (const a of addById.values()) out.push(a);
+  return out;
 }
