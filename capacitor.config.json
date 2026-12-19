@@ -1,0 +1,6 @@
+{
+  "appId": "app.oponotes.notas",
+  "appName": "Oponotes",
+  "webDir": "dist",
+  "android": { "backgroundColor": "#F6F1E7" }
+}
