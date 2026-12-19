@@ -12,7 +12,7 @@ sencillo y sin jerga, ejecuta tú los comandos y dile solo lo que tiene que hace
   (`ceil(N/2)`). Siempre visible en la barra superior del editor.
 - La barra de herramientas va **arriba**.
 - El lápiz escribe, el dedo mueve la página, y la palma se ignora mientras el lápiz está cerca.
-  El botón del lápiz es configurable (por defecto, borrar).
+  El botón del lápiz es configurable (por defecto, alternar entre pluma y goma).
 - Diseño propio. No copiar código, iconos, textos ni el nombre de otras apps (StarNote incluida).
 - Nunca perder datos: cada cambio de formato lleva su migración y su test.
 
@@ -49,11 +49,15 @@ src/
   export/pdf.ts         PDF A4 vectorial con pdf-lib (se carga solo al exportar)
   platform/files.ts     guardar y abrir archivos: descarga en web, menú Compartir en el APK
   ui/                   PANTALLAS
-    router.ts           rutas #/, #/papelera, #/ajustes, #/latencia, #/cuaderno/:id
-    library.ts          biblioteca, papelera, nuevo cuaderno, copias
-    editor-view.ts      editor: barra, caras, contador, panel de caras, exportar
+    router.ts           rutas #/, #/recientes, #/favoritos, #/carpeta/:id, #/etiqueta/:nombre,
+                        #/papelera, #/ajustes, #/latencia, #/cuaderno/:id
+    library.ts          biblioteca con barra lateral (carpetas, etiquetas), tarjetas, papelera, copias
+    new-notebook.ts     diálogo de cuaderno nuevo (portada, tamaño, orientación, color, plantilla)
+    template-picker.ts  galería de plantillas con miniaturas y categorías
+    editor-view.ts      editor: barra de dos filas (arriba: cuaderno; abajo: herramientas), plumas,
+                        paleta, grosores, caras, contador, zoom con dos dedos, panel de caras, exportar
     settings-view.ts    ajustes: papel, lápiz, copias, almacenamiento
-    latency-view.ts     prueba de fluidez del lápiz
+    latency-view.ts     prueba de fluidez del lápiz y detector del botón del lápiz
     dom.ts, icons.ts    utilidades de interfaz e iconos propios (SVG)
   styles/app.css        identidad visual: tinta #1F3A5F, papel #F6F1E7, terracota #C4603F
 tests/unit/             tests de datos, migraciones, geometría
@@ -79,8 +83,11 @@ Las migraciones se aplican al leer (y se reescribe el registro) y al importar co
 Ejemplo previsto para la fase 2: `Page.strokes` pasará a `Page.layers[0].strokes`.
 
 ## Cómo añadir funciones
-- **Plantilla de papel:** `TemplateId` (types.ts), `TEMPLATE_NAMES`/`TEMPLATE_ORDER` y un caso en
-  `templateGeometry()`. Pantalla y PDF la recogen solas.
+- **Plantilla de papel:** una entrada en `TEMPLATES` (editor/templates.ts) con id, nombre,
+  categoría y `build(g, ctx)`, que añade líneas, puntos, rectángulos y textos en mm. Pantalla,
+  miniaturas y PDF la recogen solas. Las líneas por defecto son negras (regla de impresión).
+- **Tipo de pluma:** `ToolKind`, `TOOL_NAMES`, `TOOL_WIDTHS` (types.ts) y su forma en `widthAt()`
+  (geometry.ts); su icono en `penIcon()` (icons.ts).
 - **Herramienta nueva:** el modo del gesto va en `StrokeMode` (input.ts); su lógica en
   `start/move/end` de `PointerRouter` dentro de `editor-view.ts`, y su botón en la barra.
   Todo cambio de trazos debe pasar por `history.push({pageId, removed, added})` y `markDirty`.
@@ -100,6 +107,14 @@ Ejemplo previsto para la fase 2: `Page.strokes` pasará a `Page.layers[0].stroke
 - La carpeta `android/` no se sube a git: el workflow la genera con `npx cap add android`.
 - En el APK no hay descargas del navegador: `platform/files.ts` guarda en caché y abre Compartir.
 
+## Latencia del lápiz (v0.2)
+- `pointerrawupdate` (si existe) entrega cada punto sin esperar al siguiente fotograma.
+- Predicción: `getPredictedEvents()` dibuja unos milímetros por delante (máx. 4 mm) y se borra en
+  el siguiente punto real con un redibujado recortado (`PageView.restore(clip)`). Se puede apagar
+  en Ajustes (`settings.prediction`).
+- Durante el trazo se congela la posición del canvas (`freezeRect`) para no medir el DOM.
+- Las plumas semitransparentes y el resaltador se pintan en un canvas superpuesto con opacidad CSS.
+
 ## Decisiones tomadas
 - TypeScript sin framework, para que el código sea pequeño y fácil de seguir.
 - Un canvas opaco por cara con `desynchronized: true` (modo de baja latencia). Solo hay canvas
@@ -115,9 +130,12 @@ Ejemplo previsto para la fase 2: `Page.strokes` pasará a `Page.layers[0].stroke
   y grosores, borrador de trazo y parcial, deshacer sin límite, guardado automático, añadir caras
   automáticamente, panel de caras, zoom con botones, rechazo de la palma, botón del lápiz,
   copia de seguridad, PDF A4, ajustes de papel, prueba de latencia, PWA y APK.
-- Fase 2: capas, lazo, formas y enderezado, texto, resaltador, estilográfica, plumas favoritas,
-  estabilización, zoom con dos dedos, lienzo infinito, medición de latencia y decisión
-  web/APK/Kotlin.
+- v0.2 (hecha): datos v2 (carpetas, favoritos, plumas, paleta, color y tamaño de papel), biblioteca
+  con barra lateral, 28 plantillas en galería, 5 tipos de pluma (bolígrafo, estilográfica, lápiz,
+  rotulador, resaltador) con caja de plumas, paleta de 10 colores, ajustes de pluma, zoom con dos
+  dedos, botón del lápiz que alterna pluma y goma, menos retraso y detector del botón.
+- Fase 2 (resto): capas, lazo, formas y enderezado, texto, imágenes, tablas, lienzo infinito,
+  decisión web/APK/Kotlin.
 - Fase 3: PDF e imágenes para anotar, tablas, regla, lupa, cinta, láser, plantillas y pegatinas,
   carpetas, etiquetas y búsqueda.
 - Fase 4: estadísticas, modos de lectura y presentación, audio, reconocimiento de escritura,

@@ -26,22 +26,33 @@ En el APK, Android no borra tus datos aunque falte espacio.
 3. Ábrela desde el icono. Funciona sin internet.
 
 ## Uso básico
-- **Lápiz:** escribe. **Dedo:** mueve la página. La palma se ignora mientras escribes.
-- **Botón del lápiz:** mientras lo mantienes pulsado, borra. Se cambia en Ajustes.
-- **Colores y grosores:** toca uno para elegirlo. Si lo tocas otra vez, puedes cambiarlo.
-- **Borrador:** tócalo dos veces para elegir entre «trazo entero» y «solo lo que toco», y su tamaño.
+- **Biblioteca:** a la izquierda tienes Todos, Recientes, Favoritos, Papelera, tus carpetas y tus
+  etiquetas. El botón naranja ＋ crea cuadernos, notas rápidas y carpetas. El menú ⋯ de cada
+  cuaderno sirve para renombrarlo, moverlo a una carpeta, ponerle etiquetas, duplicarlo o borrarlo.
+- **Cuaderno nuevo:** elige portada, tamaño (A4, A5, B5, Carta o a medida), orientación, color del
+  papel y una de las 28 plantillas, ordenadas por categorías.
+- **Lápiz:** escribe. **Dedo:** mueve la página. **Dos dedos:** zoom. La palma se ignora.
+- **Botón del lápiz:** por defecto cambia entre pluma y goma. En Ajustes puedes elegir que borre
+  solo mientras lo mantienes pulsado, que deshaga, o que no haga nada.
+- **Plumas:** en la barra tienes una caja de plumas (bolígrafo, estilográfica, lápiz, rotulador y
+  resaltador). Toca una pluma ya elegida para ajustar grosor, sensibilidad a la presión, opacidad
+  y estabilidad. Con ＋ añades más.
+- **Colores y grosores:** toca uno para elegirlo. Si tocas otra vez un color, puedes cambiarlo.
+- **Goma:** tócala dos veces para elegir entre «trazo entero» y «solo lo que toco», su tamaño, o
+  borrar toda la cara.
 - **Contador:** arriba ves «Cara X de N» y cuántos folios serían. Tócalo para ir a una cara.
-- **Caras:** el botón ＋ añade una cara. El icono de hojas abre la lista para mover, duplicar,
+- **Caras:** el botón ＋ añade una cara. El icono del panel abre la lista para mover, duplicar,
   cambiar el papel o borrar caras.
-- **PDF:** menú ⋯ → Exportar a PDF (todo, la cara actual o un rango como `1-4, 7`).
+- **PDF:** icono de documento, arriba (todo, la cara actual o un rango como `1-4, 7`).
 - **Márgenes y rayado:** Ajustes → Papel. Todo se puede cambiar y hay botón para volver a los
   valores estándar.
+- **Prueba del lápiz:** Ajustes → Probar la fluidez y el botón del lápiz.
 
 ## Copias de seguridad (importante)
 Tus cuadernos solo están en la tablet. Haz copias a menudo:
-1. Biblioteca → icono de descarga (⤓): se crea un archivo `oponotes-copia-FECHA.oponotes`.
+1. Biblioteca → «Hacer copia de seguridad» (abajo a la izquierda): se crea un archivo `oponotes-copia-FECHA.oponotes`.
 2. Guárdalo fuera de la tablet (Google Drive, correo, ordenador).
-3. Para recuperarla: Biblioteca → icono de subida (⤒) → elige el archivo. No se borra nada:
+3. Para recuperarla: Biblioteca → «Importar copia» → elige el archivo. No se borra nada:
    los cuadernos se añaden.
 
 La app te recuerda hacer la copia cada 7 días. Puedes cambiarlo en Ajustes.
