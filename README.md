@@ -12,8 +12,8 @@ pasarlos de una a otra, usa una copia de seguridad.
 
 ### Opción A: archivo APK (recomendada)
 1. En la tablet, abre Chrome y entra en
-   `https://github.com/TU-USUARIO/oponotes/releases/download/apk/Oponotes.apk`
-   (cambia TU-USUARIO por tu usuario de GitHub).
+   `https://github.com/alejandrogarciaprimaria-dotcom/oponotes/releases/download/apk/Oponotes.apk`
+  .
 2. Abre el archivo descargado. Si Android avisa de «origen desconocido», pulsa **Ajustes**,
    activa **Permitir de esta fuente** y vuelve atrás.
 3. Pulsa **Instalar**.
@@ -22,7 +22,7 @@ pasarlos de una a otra, usa una copia de seguridad.
 En el APK, Android no borra tus datos aunque falte espacio.
 
 ### Opción B: web instalable
-1. En la tablet, abre Chrome y entra en `https://TU-USUARIO.github.io/oponotes/`.
+1. En la tablet, abre Chrome y entra en `https://alejandrogarciaprimaria-dotcom.github.io/oponotes/`.
 2. Menú ⋮ → **Instalar aplicación** (o «Añadir a pantalla de inicio»).
 3. Ábrela desde el icono. Funciona sin internet.
 
