@@ -1,12 +1,14 @@
 // Biblioteca: barra lateral (Todos, Recientes, Favoritos, Papelera, Carpetas, Etiquetas),
 // cuadrícula de cuadernos, botón ＋ flotante, copias de seguridad.
 
-import { backupFileName, buildBackup, importBackup } from '../data/backup';
+import { backupFileName, buildBackupBlob, importBackup, readBackup } from '../data/backup';
 import * as repo from '../data/repo';
-import { COVER_COLORS, TAG_COLORS, type Folder, type Notebook } from '../data/types';
+import { COVER_COLORS, TAG_COLORS, type Folder, type Notebook, type Page } from '../data/types';
+import { autoSync } from '../platform/drive';
 import { pickFile, saveFile } from '../platform/files';
 import { confirmDialog, formatDate, h, iconButton, openDialog, popupMenu, promptDialog, toast } from './dom';
 import { icon } from './icons';
+import { importImages, importPdf, webPageHelp } from './importers';
 import { newNotebookDialog } from './new-notebook';
 import { go } from './router';
 
@@ -20,6 +22,8 @@ export type LibView =
 
 let sortBy: 'updated' | 'name' | 'created' = 'updated';
 let query = '';
+let kindFilter: 'all' | Notebook['kind'] = 'all';
+let searchContent = true;
 let sideOpen = window.innerWidth > 900;
 
 export const renderLibrary = (root: HTMLElement) => renderLib(root, { kind: 'all' });
@@ -91,6 +95,7 @@ async function renderLib(root: HTMLElement, view: LibView) {
       navItem({ kind: 'recent' }, 'Recientes', 'clock'),
       navItem({ kind: 'favorites' }, 'Favoritos', 'star', live.filter((n) => n.favorite).length),
       navItem({ kind: 'trash' }, 'Papelera', 'trash', trashed.length),
+      h('button', { class: 'nav-item', onclick: () => go('#/estadisticas'), html: `<span class="nav-ico">${icon('chart', 20)}</span><span class="nav-label">Estadísticas</span>` }),
     ),
     h('div', { class: 'nav-head' }, h('span', {}, 'Carpetas'), iconButton('plus', 'Nueva carpeta', () => newFolder())),
     h('nav', { class: 'nav' }, ...folderItems, folders.length ? null : h('p', { class: 'muted small pad' }, 'Aún no hay carpetas.')),
@@ -134,7 +139,7 @@ async function renderLib(root: HTMLElement, view: LibView) {
   }
 
   const grid = h('div', { class: 'grid' });
-  const search = h('input', { class: 'input search', type: 'search', placeholder: 'Buscar por título, etiqueta o carpeta…', value: query, 'aria-label': 'Buscar' });
+  const search = h('input', { class: 'input search', type: 'search', placeholder: 'Buscar en títulos, etiquetas, textos y escritura reconocida…', value: query, 'aria-label': 'Buscar' });
   search.addEventListener('input', () => {
     query = search.value;
     fill();
@@ -146,6 +151,55 @@ async function renderLib(root: HTMLElement, view: LibView) {
     h('option', { value: 'name', selected: sortBy === 'name' }, 'Nombre'),
     h('option', { value: 'created', selected: sortBy === 'created' }, 'Creación'),
   );
+  const kindSel = h(
+    'select',
+    { class: 'input small', 'aria-label': 'Tipo de cuaderno' },
+    ...([['all', 'Todos los tipos'], ['paper', 'Cuadernos de caras'], ['infinite', 'Lienzos infinitos'], ['pdf', 'PDF importados']] as const).map(([v, l]) =>
+      h('option', { value: v, selected: kindFilter === v }, l)),
+  ) as HTMLSelectElement;
+  kindSel.addEventListener('change', () => {
+    kindFilter = kindSel.value as typeof kindFilter;
+    fill();
+  });
+  const contentChk = h('input', { type: 'checkbox', checked: searchContent }) as HTMLInputElement;
+  contentChk.onchange = () => ((searchContent = contentChk.checked), fill());
+  const contentBox = h('div', { class: 'content-results' });
+  let allPages: Page[] | null = null;
+  let searchSeq = 0;
+  async function searchInside(q: string, nbs: Notebook[]) {
+    const seq = ++searchSeq;
+    contentBox.replaceChildren();
+    if (!q || !searchContent || view.kind === 'trash') return;
+    allPages ??= await repo.listAllPages();
+    if (seq !== searchSeq) return;
+    const byNb = new Map(nbs.map((n) => [n.id, n]));
+    const hits: { nb: Notebook; index: number; snippet: string }[] = [];
+    for (const p of allPages) {
+      const nb = byNb.get(p.notebookId);
+      if (!nb) continue;
+      const texts = [
+        ...p.objects.map((o) => (o.type === 'text' ? o.text : o.type === 'table' ? o.cells.flat().join(' · ') : '')),
+        p.ocr?.text ?? '',
+      ];
+      for (const t of texts) {
+        const i = t.toLocaleLowerCase('es').indexOf(q);
+        if (i < 0) continue;
+        const a = Math.max(0, i - 40);
+        hits.push({ nb, index: nb.pageIds.indexOf(p.id), snippet: (a ? '…' : '') + t.slice(a, i + q.length + 60).replace(/\s+/g, ' ') + '…' });
+        break;
+      }
+      if (hits.length >= 60) break;
+    }
+    if (!hits.length) return;
+    contentBox.append(h('h2', { class: 'section-title' }, `Dentro de los cuadernos (${hits.length})`));
+    for (const hit of hits) {
+      const row = h('button', { class: 'hit', onclick: async () => {
+        await repo.updateNotebook(hit.nb.id, { lastPageIndex: Math.max(0, hit.index) }, false);
+        go(`#/cuaderno/${hit.nb.id}`);
+      } }, h('strong', {}, `${hit.nb.title} · cara ${hit.index + 1}`), h('span', { class: 'muted small' }, hit.snippet));
+      contentBox.append(row);
+    }
+  }
   sortSel.addEventListener('change', () => {
     sortBy = sortSel.value as typeof sortBy;
     fill();
@@ -157,7 +211,8 @@ async function renderLib(root: HTMLElement, view: LibView) {
     const match = (n: Notebook) =>
       !q ||
       [n.title, n.cover.subtitle, ...n.tags, folderById.get(n.folderId ?? '')?.name ?? ''].some((s) => s.toLocaleLowerCase('es').includes(q));
-    let items = list.filter(match);
+    let items = list.filter((n) => kindFilter === 'all' || (n.kind ?? 'paper') === kindFilter).filter(match);
+    void searchInside(q, list.filter((n) => kindFilter === 'all' || (n.kind ?? 'paper') === kindFilter));
     if (view.kind !== 'recent') {
       items = items.sort((a, b) =>
         sortBy === 'name' ? a.title.localeCompare(b.title, 'es') : sortBy === 'created' ? b.createdAt - a.createdAt : b.updatedAt - a.updatedAt,
@@ -190,6 +245,8 @@ async function renderLib(root: HTMLElement, view: LibView) {
     h('h1', {}, title),
     h('div', { class: 'spacer' }),
     search,
+    h('label', { class: 'check inline', title: 'Buscar también dentro de las caras' }, contentChk, h('span', {}, 'Contenido')),
+    kindSel,
     sortSel,
     view.kind === 'trash' && list.length ? h('button', { class: 'btn danger', onclick: () => emptyTrash(list) }, 'Vaciar papelera') : null,
   );
@@ -202,13 +259,17 @@ async function renderLib(root: HTMLElement, view: LibView) {
       h('div', { class: 'banner' }, h('span', {}, `Toca hacer una copia de seguridad. ${last}`), h('button', { class: 'btn primary', onclick: () => doBackup() }, 'Hacer copia ahora')),
     );
   }
-  main.append(h('div', { class: 'lib-scroll' }, grid));
+  main.append(h('div', { class: 'lib-scroll' }, grid, contentBox));
 
   const fab = h('button', { class: 'fab', 'aria-label': 'Crear', title: 'Crear', html: icon('plus', 28) });
   fab.onclick = () =>
     popupMenu(fab, [
       { label: 'Nuevo cuaderno…', icon: 'books', action: () => createNotebook(view) },
       { label: 'Nota rápida (folio A4)', icon: 'bolt', action: () => quickNote(view) },
+      { label: 'Lienzo infinito', icon: 'infinite', action: () => infiniteNote(view) },
+      { label: 'Importar PDF para anotar', icon: 'pdf', action: () => importPdf(view.kind === 'folder' ? view.id : null).then((nb) => nb && go(`#/cuaderno/${nb.id}`)) },
+      { label: 'Importar imágenes para anotar', icon: 'image', action: () => importImages(view.kind === 'folder' ? view.id : null).then((nb) => nb && go(`#/cuaderno/${nb.id}`)) },
+      { label: 'Anotar una página web…', icon: 'book', action: () => webPageHelp() },
       { label: 'Nueva carpeta', icon: 'folderPlus', action: () => newFolder() },
       { label: 'Importar copia de seguridad', icon: 'upload', action: () => doImport() },
     ]);
@@ -216,6 +277,12 @@ async function renderLib(root: HTMLElement, view: LibView) {
   const scrim = h('div', { class: 'scrim', hidden: !(sideOpen && window.innerWidth <= 900), onclick: () => ((sideOpen = false), side.classList.remove('open'), (scrim.hidden = true)) });
   root.replaceChildren(h('div', { class: 'lib-layout' }, side, scrim, main, view.kind === 'trash' ? null : fab));
   fill();
+  void autoSync((r) => {
+    if (r.imported && (r.imported.notebooks || r.imported.updated)) {
+      toast('Sincronizado con Google Drive: hay cambios de otro dispositivo');
+      if (!location.hash.startsWith('#/cuaderno')) reload();
+    }
+  });
 }
 
 // ---------- Tarjetas ----------
@@ -264,7 +331,7 @@ function card(nb: Notebook, folders: Map<string, Folder>, tagColors: Record<stri
         'div',
         { class: 'grow' },
         h('div', { class: 'card-title' }, nb.title),
-        h('div', { class: 'card-meta' }, `${caras} ${caras === 1 ? 'cara' : 'caras'} · ${formatDate(nb.updatedAt)}`),
+        h('div', { class: 'card-meta' }, `${nb.kind === 'infinite' ? 'Lienzo infinito' : `${caras} ${caras === 1 ? 'cara' : 'caras'}${nb.kind === 'pdf' ? ' · PDF' : ''}`} · ${formatDate(nb.updatedAt)}`),
         folder || nb.tags.length
           ? h(
               'div',
@@ -343,6 +410,17 @@ async function quickNote(view: LibView) {
     title: `Nota rápida ${d.toLocaleDateString('es-ES')} ${d.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' })}`,
     color: COVER_COLORS[1],
     template: 'folio',
+    folderId: view.kind === 'folder' ? view.id : null,
+  });
+  go(`#/cuaderno/${nb.id}`);
+}
+
+async function infiniteNote(view: LibView) {
+  const nb = await repo.createNotebook({
+    title: `Lienzo ${new Date().toLocaleDateString('es-ES')}`,
+    color: COVER_COLORS[3],
+    template: 'blank',
+    kind: 'infinite',
     folderId: view.kind === 'folder' ? view.id : null,
   });
   go(`#/cuaderno/${nb.id}`);
@@ -492,8 +570,7 @@ async function tagsDialog(nb: Notebook) {
 }
 
 export async function doBackup() {
-  const data = await buildBackup();
-  const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
+  const { blob, data } = await buildBackupBlob();
   await saveFile(blob, backupFileName('library'));
   const s = await repo.getSettings();
   s.lastBackupAt = Date.now();
@@ -503,25 +580,25 @@ export async function doBackup() {
 }
 
 async function backupOne(nb: Notebook) {
-  const data = await buildBackup(nb.id);
-  await saveFile(new Blob([JSON.stringify(data)], { type: 'application/json' }), backupFileName('notebook', nb.title));
+  const { blob } = await buildBackupBlob(nb.id);
+  await saveFile(blob, backupFileName('notebook', nb.title));
   toast('Copia del cuaderno creada');
 }
 
 async function doImport() {
-  const file = await pickFile('.oponotes,.json,application/json');
+  const file = await pickFile('.oponotes,.json,.zip,application/json,application/zip,application/octet-stream');
   if (!file) return;
   try {
-    const text = await file.text();
+    const { data } = await readBackup(file);
     let restoreSettings = false;
-    if (text.includes('"kind":"library"')) {
+    if (data?.kind === 'library') {
       restoreSettings = await confirmDialog(
         'Importar copia',
         'Se añadirán los cuadernos de la copia (no se borra nada). ¿Quieres recuperar también los ajustes guardados en la copia?',
         'Sí, también los ajustes',
       );
     }
-    const r = await importBackup(text, { restoreSettings });
+    const r = await importBackup(file, { restoreSettings });
     toast(
       `Importado${r.notebooks === 1 ? '' : 's'} ${r.notebooks} ${r.notebooks === 1 ? 'cuaderno' : 'cuadernos'} (${r.pages} caras)${r.copies ? `; ${r.copies} ya existían y se añadieron como copia` : ''}`,
       4500,

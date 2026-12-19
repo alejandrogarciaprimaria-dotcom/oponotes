@@ -41,17 +41,22 @@ export async function saveFile(blob: Blob, filename: string): Promise<void> {
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
-export function pickFile(accept: string): Promise<File | null> {
+export async function pickFile(accept: string): Promise<File | null> {
+  return (await pickFiles(accept, false))[0] ?? null;
+}
+
+export function pickFiles(accept: string, multiple = true): Promise<File[]> {
   return new Promise((resolve) => {
     const input = document.createElement('input');
     input.type = 'file';
     input.accept = accept;
+    input.multiple = multiple;
     input.style.display = 'none';
     document.body.appendChild(input);
     let settled = false;
     input.onchange = () => {
       settled = true;
-      resolve(input.files?.[0] ?? null);
+      resolve(Array.from(input.files ?? []));
       input.remove();
     };
     // Si el usuario cierra el selector sin elegir nada.
@@ -60,7 +65,7 @@ export function pickFile(accept: string): Promise<File | null> {
       () =>
         setTimeout(() => {
           if (!settled) {
-            resolve(null);
+            resolve([]);
             input.remove();
           }
         }, 1500),

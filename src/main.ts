@@ -8,6 +8,8 @@ import { renderLatency } from './ui/latency-view';
 import { renderFavorites, renderFolder, renderLibrary, renderRecent, renderTag, renderTrash } from './ui/library';
 import { route, startRouter } from './ui/router';
 import { renderSettings } from './ui/settings-view';
+import { renderStats } from './ui/stats-view';
+import { getSettings } from './data/repo';
 import { toast } from './ui/dom';
 
 route(/^\/$/, renderLibrary);
@@ -19,6 +21,10 @@ route(/^\/etiqueta\/([^/]+)$/, renderTag);
 route(/^\/ajustes$/, renderSettings);
 route(/^\/latencia$/, renderLatency);
 route(/^\/cuaderno\/([^/]+)$/, renderEditor);
+route(/^\/estadisticas$/, renderStats);
+
+// Tema claro u oscuro guardado en los ajustes.
+void getSettings().then((s) => (document.documentElement.dataset.theme = s.theme));
 
 startRouter();
 void requestPersistence();

@@ -84,15 +84,34 @@ export async function newNotebookDialog(opts: { folderId?: string | null } = {})
   });
 
   const auto = h('input', { type: 'checkbox', checked: true });
+  let kind: 'paper' | 'infinite' = 'paper';
+  const paperOnly: HTMLElement[] = [];
+  const kindSeg = h('div', { class: 'seg' });
+  ([['paper', 'Caras (folio A4…)'], ['infinite', 'Lienzo infinito']] as const).forEach(([k, label]) => {
+    const b = h('button', { type: 'button', class: k === kind ? 'on' : '' }, label);
+    b.onclick = () => {
+      kind = k;
+      kindSeg.querySelectorAll('button').forEach((x) => x.classList.remove('on'));
+      b.classList.add('on');
+      paperOnly.forEach((el) => (el.hidden = k === 'infinite'));
+      if (k === 'infinite' && state.template === 'folio') {
+        state.template = 'blank';
+        picker.refresh();
+      }
+    };
+    kindSeg.append(b);
+  });
 
+  const track = (el: HTMLElement) => (paperOnly.push(el), el);
   const side = h(
     'div',
     { class: 'nn-side' },
     h('label', { class: 'field' }, h('span', {}, 'Título'), title),
     subtitle,
     h('div', { class: 'nn-cover' }, coverBox, h('div', { class: 'field' }, h('span', {}, 'Portada'), swatches(COVER_COLORS, () => color, (c) => ((color = c), refreshCover())))),
-    h('div', { class: 'field' }, h('span', {}, 'Orientación'), seg),
-    h('label', { class: 'field' }, h('span', {}, 'Tamaño del papel'), sizeSel, customBox),
+    h('div', { class: 'field' }, h('span', {}, 'Tipo'), kindSeg),
+    track(h('div', { class: 'field' }, h('span', {}, 'Orientación'), seg)),
+    track(h('label', { class: 'field' }, h('span', {}, 'Tamaño del papel'), sizeSel, customBox)),
     h(
       'div',
       { class: 'field' },
@@ -100,7 +119,7 @@ export async function newNotebookDialog(opts: { folderId?: string | null } = {})
       swatches(PAPER_COLORS, () => state.paperColor, (c) => ((state.paperColor = c), picker.refresh()), 'paper'),
       h('small', { class: 'muted' }, 'Al imprimir, el fondo sale blanco y el rayado en negro.'),
     ),
-    h('label', { class: 'check' }, auto, h('span', {}, 'Añadir caras automáticamente al llegar al final')),
+    track(h('label', { class: 'check' }, auto, h('span', {}, 'Añadir caras automáticamente al llegar al final'))),
   );
 
   const body = h('div', { class: 'nn' }, side, h('div', { class: 'nn-gallery' }, picker.el));
@@ -123,5 +142,6 @@ export async function newNotebookDialog(opts: { folderId?: string | null } = {})
     paperColor: state.paperColor,
     folderId: opts.folderId ?? null,
     autoAddPage: auto.checked,
+    kind,
   });
 }
