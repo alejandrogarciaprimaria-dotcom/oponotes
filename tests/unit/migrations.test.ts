@@ -35,6 +35,21 @@ describe('migraciones', () => {
     expect(s.pens.length).toBeGreaterThan(0);
     expect(s.palette).toContain('#C4603F');
   });
+  it('v2 → v3: lo escrito pasa a la «Capa 1»', () => {
+    const p = migratePage({ v: 2, id: 'p', notebookId: 'a', kind: 'a4', widthMm: 210, heightMm: 297, template: 'folio', paperColor: '#fff', strokes: [{ id: 's', tool: 'ballpoint', color: '#000', width: 0.5, opacity: 1, sens: 0.5, pts: [1, 2, 0.5], t0: 0, t1: 0 }] });
+    expect(p.layers).toHaveLength(1);
+    expect(p.layers[0].name).toBe('Capa 1');
+    expect(p.strokes[0].layer).toBe(p.layers[0].id);
+    expect(p.activeLayer).toBe(p.layers[0].id);
+    expect(p.objects).toEqual([]);
+    const nb = migrateNotebook({ v: 2, id: 'a', title: 'T', pageIds: [], tags: [], createdAt: 1, updatedAt: 1, deletedAt: null, favorite: true });
+    expect(nb.kind).toBe('paper');
+    expect(nb.favorite).toBe(true);
+    const s = migrateSettings({ v: 2, key: 'app', penButton: 'undo' });
+    expect(s.penButton).toBe('undo');
+    expect(s.toolbar.length).toBeGreaterThan(5);
+    expect(s.dailyGoal).toBe(4);
+  });
   it('rechaza datos de una versión más nueva sin romperlos', () => {
     expect(() => migratePage({ v: SCHEMA_VERSION + 1 })).toThrow(/más nueva/);
   });

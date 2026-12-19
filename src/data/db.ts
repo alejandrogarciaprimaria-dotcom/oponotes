@@ -3,9 +3,9 @@
 // los cambios en la forma de los registros van en migrations.ts.
 
 export const DB_NAME = 'oponotes';
-export const DB_VERSION = 2;
+export const DB_VERSION = 3;
 
-export type StoreName = 'notebooks' | 'pages' | 'settings' | 'folders';
+export type StoreName = 'notebooks' | 'pages' | 'settings' | 'folders' | 'assets' | 'recordings';
 
 // Cambios estructurales por versión de base de datos. No borrar los antiguos.
 const upgrades: Record<number, (db: IDBDatabase, tx: IDBTransaction) => void> = {
@@ -17,6 +17,11 @@ const upgrades: Record<number, (db: IDBDatabase, tx: IDBTransaction) => void> = 
   },
   2: (db) => {
     db.createObjectStore('folders', { keyPath: 'id' });
+  },
+  3: (db) => {
+    db.createObjectStore('assets', { keyPath: 'id' });
+    const rec = db.createObjectStore('recordings', { keyPath: 'id' });
+    rec.createIndex('notebookId', 'notebookId');
   },
 };
 
@@ -68,6 +73,11 @@ export async function getAll<T>(store: StoreName): Promise<T[]> {
   return wrap(db.transaction(store).objectStore(store).getAll());
 }
 
+export async function getAllKeys(store: StoreName): Promise<string[]> {
+  const db = await openDb();
+  return wrap(db.transaction(store).objectStore(store).getAllKeys()) as Promise<string[]>;
+}
+
 export async function getAllByIndex<T>(store: StoreName, index: string, value: string): Promise<T[]> {
   const db = await openDb();
   return wrap(db.transaction(store).objectStore(store).index(index).getAll(value));
@@ -90,7 +100,10 @@ export async function write(
 
 export async function clearAll(): Promise<void> {
   const db = await openDb();
-  const tx = db.transaction(['notebooks', 'pages', 'settings', 'folders'], 'readwrite');
+  const all: StoreName[] = ['notebooks', 'pages', 'settings', 'folders', 'assets', 'recordings'];
+  const tx = db.transaction(all, 'readwrite');
+  tx.objectStore('assets').clear();
+  tx.objectStore('recordings').clear();
   tx.objectStore('folders').clear();
   tx.objectStore('notebooks').clear();
   tx.objectStore('pages').clear();

@@ -1,7 +1,7 @@
 {
   "name": "oponotes",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Oponotes: cuadernos manuscritos y folios A4 para opositores",
   "type": "module",
   "scripts": {
@@ -17,7 +17,9 @@
     "@capacitor/core": "^9.2.0",
     "@capacitor/filesystem": "^9.0.0",
     "@capacitor/share": "^9.0.2",
-    "pdf-lib": "^1.17.1"
+    "fflate": "^0.8.4",
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^6.5.438"
   },
   "devDependencies": {
     "@capacitor/android": "^9.2.0",

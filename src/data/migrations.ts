@@ -11,6 +11,9 @@ import {
   DEFAULT_PAPER,
   DEFAULT_SETTINGS,
   defaultPens,
+  newLayer,
+  type Asset,
+  type Recording,
   type AppSettings,
   type Folder,
   type Notebook,
@@ -42,6 +45,8 @@ const notebookSteps: Record<number, Step> = {
     ...r,
     v: 2,
   }),
+  // 2 -> 3: tipo de cuaderno (papel, lienzo infinito o PDF).
+  2: (r) => ({ kind: 'paper', ...r, v: 3 }),
 };
 
 const pageSteps: Record<number, Step> = {
@@ -58,6 +63,21 @@ const pageSteps: Record<number, Step> = {
     })),
     v: 2,
   }),
+  // 2 -> 3: capas, objetos (texto, imágenes, tablas, cinta), fondo PDF y texto reconocido.
+  // Todo lo escrito antes pasa a la «Capa 1».
+  2: (r) => {
+    const layer = newLayer('Capa 1');
+    return {
+      ...r,
+      layers: [layer],
+      activeLayer: layer.id,
+      strokes: (r.strokes ?? []).map((s: any) => ({ ...s, layer: layer.id })),
+      objects: [],
+      bg: null,
+      ocr: null,
+      v: 3,
+    };
+  },
 };
 
 const settingsSteps: Record<number, Step> = {
@@ -90,13 +110,19 @@ const settingsSteps: Record<number, Step> = {
       v: 2,
     };
   },
+  // 2 -> 3: barra personalizable, borrado con garabato, objetivo diario, temas...
+  2: (r) => ({ ...DEFAULT_SETTINGS, ...r, paper: { ...DEFAULT_PAPER, ...(r.paper ?? {}) }, v: 3 }),
 };
 
 const folderSteps: Record<number, Step> = {
   // Las carpetas nacen en el formato 2.
   0: (r) => ({ color: '#1F3A5F', createdAt: Date.now(), updatedAt: Date.now(), ...r, v: 2 }),
   1: (r) => ({ ...r, v: 2 }),
+  2: (r) => ({ ...r, v: 3 }),
 };
+
+// Archivos y grabaciones nacen en el formato 3.
+const assetSteps: Record<number, Step> = { 0: (r) => ({ ...r, v: 3 }), 1: (r) => ({ ...r, v: 3 }), 2: (r) => ({ ...r, v: 3 }) };
 
 function run<T>(rec: any, steps: Record<number, Step>, kind: string): T {
   let r = rec;
@@ -119,6 +145,8 @@ export const migrateNotebook = (r: any) => run<Notebook>(r, notebookSteps, 'cuad
 export const migratePage = (r: any) => run<Page>(r, pageSteps, 'página');
 export const migrateSettings = (r: any) => run<AppSettings>(r, settingsSteps, 'ajuste');
 export const migrateFolder = (r: any) => run<Folder>(r, folderSteps, 'carpeta');
+export const migrateAsset = (r: any) => run<Asset>(r, assetSteps, 'archivo');
+export const migrateRecording = (r: any) => run<Recording>(r, assetSteps, 'grabación');
 
 export function needsMigration(r: any): boolean {
   return (typeof r?.v === 'number' ? r.v : 0) < SCHEMA_VERSION;
