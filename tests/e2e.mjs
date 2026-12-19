@@ -183,8 +183,166 @@ try {
   check((await page.locator('.thumb').count()) === 3, 'panel de caras muestra 3 miniaturas');
   await page.click('button[aria-label="Cerrar panel"]');
 
+  // ===== Herramientas nuevas (v0.3), en la cara 1 =====
+  await page.evaluate(() => { window.__oponotes.setZoom(1); document.querySelector('.scroller').scrollTop = 0; });
+  await page.waitForTimeout(300);
+  const b1 = await page.locator('.page-slot').first().boundingBox();
+  const objs = () => page.evaluate(() => window.__oponotes.pages[0].objects.map((o) => o.type));
+  const lastStroke = () => page.evaluate(() => window.__oponotes.pages[0].strokes.at(-1));
+
+  // Figura con la herramienta de figuras
+  await page.click('button[aria-label^="Figuras"]');
+  await pen([[b1.x + 100, b1.y + 450], [b1.x + 200, b1.y + 500], [b1.x + 260, b1.y + 540]]);
+  let ls = await lastStroke();
+  check(ls.shape === 'rect', `la herramienta de figuras dibuja un rectángulo (${ls.shape})`);
+  await page.click('button[aria-label^="Figuras"]');
+  await page.waitForSelector('.shape-grid');
+  check((await page.locator('.shape-btn').count()) === 13, 'hay 13 figuras para elegir');
+  await page.screenshot({ path: `${OUT}/9-figuras.png` });
+  await page.mouse.click(5, 790);
+
+  // Enderezado al mantener el lápiz quieto
+  await page.locator('.pen-btn').first().click();
+  const circle = Array.from({ length: 40 }, (_, i) => [b1.x + 400 + Math.cos((i / 39) * 6.3) * 50, b1.y + 500 + Math.sin((i / 39) * 6.3) * 50]);
+  const base = { pointerType: 'pen', force: 0.6 };
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: circle[0][0], y: circle[0][1], button: 'left', buttons: 1, clickCount: 1, ...base });
+  for (const [x, y] of circle.slice(1)) await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'left', buttons: 1, ...base });
+  await page.waitForTimeout(900);
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: circle.at(-1)[0], y: circle.at(-1)[1], button: 'left', buttons: 0, clickCount: 1, ...base });
+  await page.waitForTimeout(100);
+  ls = await lastStroke();
+  check(ls.shape === 'circle', `al dejar el lápiz quieto, el círculo se endereza (${ls.shape})`);
+
+  // Borrar tachando
+  const n0 = (await strokes())[0];
+  await pen(wave(b1.x + 120, b1.y + 650, 160));
+  const n1 = (await strokes())[0];
+  const zig = Array.from({ length: 40 }, (_, i) => [b1.x + 125 + (i % 2 ? 150 : 0), b1.y + 640 + i * 0.6]);
+  await pen(zig);
+  check((await strokes())[0] === n1 - 1 && n1 === n0 + 1, 'un garabato encima tacha (borra) lo escrito');
+
+  // Lazo: seleccionar y mover
+  await page.click('button[aria-label^="Lazo"]');
+  await pen([[b1.x + 90, b1.y + 430], [b1.x + 290, b1.y + 430], [b1.x + 290, b1.y + 570], [b1.x + 90, b1.y + 570], [b1.x + 90, b1.y + 432]]);
+  await page.waitForSelector('.sel-box:not([hidden])');
+  check(await page.evaluate(() => window.__oponotes.sel.ids.size === 1), 'el lazo selecciona el rectángulo');
+  await page.screenshot({ path: `${OUT}/10-lazo.png` });
+  const rectBefore = await page.evaluate(() => window.__oponotes.pages[0].strokes.find((s) => s.shape === 'rect').pts[0]);
+  const sb = await page.locator('.sel-box').boundingBox();
+  await page.mouse.move(sb.x + sb.width / 2, sb.y + sb.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(sb.x + sb.width / 2 + 60, sb.y + sb.height / 2 + 30, { steps: 5 });
+  await page.mouse.up();
+  await page.waitForTimeout(100);
+  const rectAfter = await page.evaluate(() => window.__oponotes.pages[0].strokes.find((s) => s.shape === 'rect').pts[0]);
+  check(rectAfter > rectBefore + 5, 'arrastrar la selección la mueve');
+  await page.click('.sel-btn[aria-label="Duplicar"]');
+  check(await page.evaluate(() => window.__oponotes.pages[0].strokes.filter((s) => s.shape === 'rect').length === 2), 'duplicar crea una copia');
+  await page.click('.sel-btn[aria-label="Borrar"]');
+  check(await page.evaluate(() => window.__oponotes.pages[0].strokes.filter((s) => s.shape === 'rect').length === 1), 'borrar quita la copia');
+  await page.click('button[aria-label=Deshacer]');
+  await page.click('button[aria-label=Deshacer]');
+  await page.click('button[aria-label=Deshacer]');
+  const rectUndo = await page.evaluate(() => window.__oponotes.pages[0].strokes.find((s) => s.shape === 'rect').pts[0]);
+  check(Math.abs(rectUndo - rectBefore) < 0.01, 'deshacer devuelve el rectángulo a su sitio');
+
+  // Texto
+  await page.click('button[aria-label^="Texto"]');
+  await pen([[b1.x + 560, b1.y + 220], [b1.x + 560, b1.y + 220]]);
+  await page.waitForSelector('.text-edit');
+  await page.keyboard.type('Artículo 27 de la Constitución');
+  await page.screenshot({ path: `${OUT}/11-texto.png` });
+  await page.click('.tb-btn[aria-label="Terminar"]');
+  await page.waitForTimeout(200);
+  check((await objs()).includes('text'), 'se crea un cuadro de texto');
+
+  // Tabla
+  await page.click('button[aria-label="Insertar tabla"]');
+  await page.click('.chip:has-text("Concepto y definición")');
+  await page.click('.dlg .btn.primary');
+  await page.waitForTimeout(200);
+  check((await objs()).includes('table'), 'se inserta una tabla con plantilla');
+
+  // Pegatina
+  await page.click('button[aria-label="Pegatinas"]');
+  await page.waitForSelector('.sticker');
+  await page.screenshot({ path: `${OUT}/12-pegatinas.png` });
+  await page.locator('.sticker').first().click();
+  await page.waitForTimeout(200);
+  check((await objs()).includes('image'), 'se pega una pegatina');
+  await page.keyboard.press('Escape');
+
+  // Cinta para repasar
+  await page.click('button[aria-label^="Cinta"]');
+  await pen([[b1.x + 110, b1.y + 120], [b1.x + 300, b1.y + 135], [b1.x + 420, b1.y + 140]]);
+  check((await objs()).includes('tape'), 'la cinta tapa lo escrito');
+  await page.locator('.pen-btn').first().click();
+  await pen([[b1.x + 200, b1.y + 130], [b1.x + 200, b1.y + 130]]);
+  check(await page.evaluate(() => window.__oponotes.pages[0].objects.find((o) => o.type === 'tape').open), 'tocar la cinta la destapa');
+  await page.screenshot({ path: `${OUT}/13-cinta-tabla-texto.png` });
+
+  // Capas
+  await page.click('button[aria-label="Capas"]');
+  await page.click('.layers-pop .btn:has-text("Nueva capa")');
+  await page.waitForTimeout(100);
+  check(await page.evaluate(() => window.__oponotes.pages[0].layers.length === 2), 'se añade una capa');
+  await page.screenshot({ path: `${OUT}/14-capas.png` });
+  await page.mouse.click(5, 790);
+  await pen(wave(b1.x + 450, b1.y + 300, 100));
+  const lay = await page.evaluate(() => { const p = window.__oponotes.pages[0]; return p.strokes.at(-1).layer === p.layers[1].id; });
+  check(lay, 'lo nuevo se escribe en la capa activa');
+
+  // Regla
+  await page.click('button[aria-label^="Regla"]');
+  const rb = await page.locator('.ruler').boundingBox();
+  await pen([[rb.x + 40, rb.y + rb.height + 6], [rb.x + 140, rb.y + rb.height + 14], [rb.x + 240, rb.y + rb.height + 3]]);
+  ls = await lastStroke();
+  const ys = ls.pts.filter((_, i) => i % 3 === 1);
+  check(Math.max(...ys) - Math.min(...ys) < 0.3, 'junto a la regla, el trazo sale recto');
+  await page.click('button[aria-label^="Regla"]');
+
+  // Láser: no deja trazo
+  const nL = (await strokes())[0];
+  await page.click('button[aria-label="Puntero láser"]');
+  await pen(wave(b1.x + 120, b1.y + 400, 200));
+  check((await strokes())[0] === nL, 'el puntero láser no escribe');
+
+  // Lupa: se escribe dentro de la ampliación
+  await page.locator('.pen-btn').first().click();
+  await page.click('button[aria-label="Lupa de escritura"]');
+  await page.waitForSelector('.mag-panel:not([hidden]) .mag-stage canvas');
+  const mb = await page.locator('.mag-stage').boundingBox();
+  const nM = (await strokes())[0];
+  await pen(wave(mb.x + 60, mb.y + mb.height / 2, 200));
+  check((await strokes())[0] === nM + 1, 'escribir en la lupa añade el trazo a la cara');
+  await page.screenshot({ path: `${OUT}/15-lupa.png` });
+  await page.click('button[aria-label="Lupa de escritura"]');
+
+  // Modo lectura: el lápiz no escribe
+  await page.click('button[aria-label="Modo lectura"]');
+  const nR = (await strokes())[0];
+  await page.waitForTimeout(200);
+  const b1r = await page.locator('.page-slot').first().boundingBox();
+  await pen(wave(b1r.x + 120, b1r.y + 300, 200));
+  check((await strokes())[0] === nR, 'en modo lectura el lápiz no escribe');
+  await page.click('button[aria-label="Modo lectura"]');
+
+  // Personalizar la barra
+  await page.click('button[aria-label="Personalizar la barra"]');
+  await page.locator('.tb-row:has-text("Puntero láser") input').uncheck();
+  await page.click('.dlg .btn.primary');
+  check((await page.locator('button[aria-label="Puntero láser"]').count()) === 0, 'se puede quitar una herramienta de la barra');
+
+  // Exportar PNG de la cara actual
+  await page.click('button[aria-label="Exportar"]');
+  await page.click('.dlg .seg button:has-text("PNG")');
+  await page.click('.dlg input[value=current]');
+  const [png] = await Promise.all([page.waitForEvent('download'), page.click('.dlg .btn.primary')]);
+  check(png.suggestedFilename().endsWith('.png'), `exporta PNG: ${png.suggestedFilename()}`);
+  await page.waitForTimeout(800);
+
   // Exportar PDF
-  await page.click('button[aria-label="Exportar a PDF"]');
+  await page.click('button[aria-label="Exportar"]');
   const [dl] = await Promise.all([page.waitForEvent('download'), page.click('.dlg .btn.primary')]);
   const pdfPath = `${OUT}/cuaderno.pdf`;
   await dl.saveAs(pdfPath);
@@ -261,6 +419,49 @@ try {
   check((await page.textContent('.lat-out')).includes('Retardo hasta pintar'), 'la prueba de latencia muestra resultados');
   check((await page.textContent('.btn-log')).includes('buttons=2'), 'el detector ve el botón del lápiz');
   await page.screenshot({ path: `${OUT}/8-prueba-lapiz.png` });
+
+  // Lienzo infinito
+  await page.goto(URL + '#/');
+  await page.waitForSelector('.fab');
+  await page.click('.fab');
+  await page.click('.menu-item:has-text("Lienzo infinito")');
+  await page.waitForSelector('.page-canvas');
+  await page.waitForTimeout(300);
+  const w0 = await page.evaluate(() => window.__oponotes.pages[0].widthMm);
+  const ib = await page.locator('.page-slot').first().boundingBox();
+  await pen(wave(ib.x + 30, ib.y + 200, 140));
+  const w1 = await page.evaluate(() => window.__oponotes.pages[0].widthMm);
+  check(w1 > w0, `el lienzo infinito crece al escribir cerca del borde (${w0} → ${w1} mm)`);
+  await page.screenshot({ path: `${OUT}/16-lienzo.png` });
+
+  // Importar un PDF para anotarlo (el que exportamos antes)
+  await page.goto(URL + '#/');
+  await page.waitForSelector('.fab');
+  await page.click('.fab');
+  const [pdfChooser] = await Promise.all([page.waitForEvent('filechooser'), page.click('.menu-item:has-text("Importar PDF")')]);
+  await pdfChooser.setFiles(pdfPath);
+  await page.waitForSelector('.page-canvas');
+  await page.waitForTimeout(1500);
+  const imp = await page.evaluate(() => ({ n: window.__oponotes.pages.length, bg: !!window.__oponotes.pages[0].bg, kind: window.__oponotes.nb.kind }));
+  check(imp.n === 3 && imp.bg && imp.kind === 'pdf', `el PDF se importa con sus 3 páginas de fondo (${JSON.stringify(imp)})`);
+  const pb = await page.locator('.page-slot').first().boundingBox();
+  await pen(wave(pb.x + 150, pb.y + 200, 200));
+  check((await strokes())[0] === 1, 'se puede escribir encima del PDF');
+  await page.screenshot({ path: `${OUT}/18-pdf-importado.png` });
+
+  // Estadísticas
+  await page.goto(URL + '#/estadisticas');
+  await page.waitForSelector('.stat-tile');
+  check((await page.locator('.stat-tile').count()) === 4, 'la pantalla de estadísticas muestra los totales');
+  await page.screenshot({ path: `${OUT}/17-estadisticas.png`, fullPage: true });
+
+  // Búsqueda dentro del contenido (texto escrito con el teclado)
+  await page.goto(URL + '#/');
+  await page.waitForSelector('.lib-head .search');
+  await page.fill('.lib-head .search', 'constitución');
+  await page.waitForSelector('.hit');
+  check((await page.locator('.hit').count()) >= 1, 'la búsqueda encuentra texto dentro de las caras');
+  await page.fill('.lib-head .search', '');
 
   check(errors.length === 0, `sin errores en la consola${errors.length ? ': ' + errors.join(' | ') : ''}`);
 } catch (e) {
