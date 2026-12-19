@@ -25,10 +25,10 @@ jobs:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
       - run: npm ci
       - run: npm test
@@ -46,19 +46,19 @@ jobs:
       KS_PASS: ${{ secrets.APK_KEYSTORE_PASSWORD }}
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Comprobar la clave de firma
         run: |
           if [ -z "$KS_PASS" ]; then
             echo "::warning::Falta el secreto APK_KEYSTORE_PASSWORD. No se genera el APK (la web sí se ha publicado)."
             echo "SKIP=1" >> "$GITHUB_ENV"
           fi
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         if: env.SKIP != '1'
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         if: env.SKIP != '1'
         with:
           distribution: temurin
