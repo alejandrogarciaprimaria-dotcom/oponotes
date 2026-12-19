@@ -2,10 +2,10 @@
 // El archivo lleva su versión; al importarlo se aplican las migraciones.
 
 import * as db from './db';
-import { migrateNotebook, migratePage, migrateSettings } from './migrations';
+import { migrateFolder, migrateNotebook, migratePage, migrateSettings } from './migrations';
 import { safeFileName } from '../platform/files';
-import { getPages, getSettings, listNotebooks, saveSettings } from './repo';
-import { SCHEMA_VERSION, uid, type Notebook, type Page } from './types';
+import { listFolders, getPages, getSettings, listNotebooks, saveSettings } from './repo';
+import { SCHEMA_VERSION, uid, type Folder, type Notebook, type Page } from './types';
 
 export const BACKUP_FORMAT = 1;
 
@@ -18,6 +18,7 @@ export interface BackupFile {
   settings?: unknown;
   notebooks: Notebook[];
   pages: Page[];
+  folders?: Folder[]; // desde el formato 2 de datos
 }
 
 export async function buildBackup(notebookId?: string): Promise<BackupFile> {
@@ -34,6 +35,7 @@ export async function buildBackup(notebookId?: string): Promise<BackupFile> {
     settings: notebookId ? undefined : await getSettings(),
     notebooks,
     pages,
+    folders: notebookId ? [] : await listFolders(),
   };
 }
 
@@ -68,6 +70,13 @@ export async function importBackup(text: string, opts: { restoreSettings?: boole
   }
 
   const existing = new Set((await listNotebooks()).map((n) => n.id));
+  const existingFolders = new Set((await listFolders()).map((f) => f.id));
+  const folderPut: [db.StoreName, unknown][] = [];
+  for (const raw of Array.isArray(data.folders) ? data.folders : []) {
+    const f = migrateFolder(raw);
+    if (!existingFolders.has(f.id)) folderPut.push(['folders', f]);
+    existingFolders.add(f.id);
+  }
   const pagesByNb = new Map<string, Page[]>();
   for (const raw of data.pages) {
     const p = migratePage(raw);
@@ -75,7 +84,7 @@ export async function importBackup(text: string, opts: { restoreSettings?: boole
     pagesByNb.get(p.notebookId)!.push(p);
   }
 
-  const put: [db.StoreName, unknown][] = [];
+  const put: [db.StoreName, unknown][] = [...folderPut];
   let copies = 0;
   let pageCount = 0;
   for (const raw of data.notebooks) {
@@ -94,6 +103,7 @@ export async function importBackup(text: string, opts: { restoreSettings?: boole
       nb.title = `${nb.title} (importado)`;
       nb.pageIds = nb.pageIds.map((id) => idMap.get(id)).filter((x): x is string => !!x);
     }
+    if (nb.folderId && !existingFolders.has(nb.folderId)) nb.folderId = null;
     put.push(['notebooks', nb]);
     pages.forEach((p) => put.push(['pages', p]));
     pageCount += pages.length;

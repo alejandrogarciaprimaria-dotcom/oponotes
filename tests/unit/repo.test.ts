@@ -31,7 +31,7 @@ describe('biblioteca', () => {
   it('una copia de seguridad se restaura en una tablet vacía sin perder trazos', async () => {
     const nb = await repo.createNotebook({ title: 'Tema 2', color: '#000' });
     const [p] = await repo.getPages(nb);
-    p.strokes.push({ id: 's1', tool: 'pen', color: '#111111', width: 0.5, pts: [10, 20, 0.5, 30, 40, 0.6], t0: 1, t1: 2 });
+    p.strokes.push({ id: 's1', tool: 'ballpoint', color: '#111111', width: 0.5, opacity: 1, sens: 0.75, pts: [10, 20, 0.5, 30, 40, 0.6], t0: 1, t1: 2 });
     await repo.savePage(p);
     const text = JSON.stringify(await buildBackup());
 
@@ -57,5 +57,17 @@ describe('biblioteca', () => {
   it('rechaza archivos que no son copias', async () => {
     await expect(importBackup('hola')).rejects.toThrow(/no es una copia/);
     await expect(importBackup('{"app":"otra"}')).rejects.toThrow(/no es una copia/);
+  });
+  it('las carpetas viajan en la copia de seguridad', async () => {
+    const f = await repo.createFolder('Temario');
+    const nb = await repo.createNotebook({ title: 'Tema 3', color: '#000', folderId: f.id });
+    const text = JSON.stringify(await buildBackup());
+    (globalThis as any).indexedDB = new IDBFactory();
+    db._resetDbForTests();
+    repo._resetCacheForTests();
+    await importBackup(text);
+    const folders = await repo.listFolders();
+    expect(folders.map((x) => x.name)).toEqual(['Temario']);
+    expect((await repo.getNotebook(nb.id))!.folderId).toBe(f.id);
   });
 });

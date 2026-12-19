@@ -3,9 +3,9 @@
 // los cambios en la forma de los registros van en migrations.ts.
 
 export const DB_NAME = 'oponotes';
-export const DB_VERSION = 1;
+export const DB_VERSION = 2;
 
-export type StoreName = 'notebooks' | 'pages' | 'settings';
+export type StoreName = 'notebooks' | 'pages' | 'settings' | 'folders';
 
 // Cambios estructurales por versión de base de datos. No borrar los antiguos.
 const upgrades: Record<number, (db: IDBDatabase, tx: IDBTransaction) => void> = {
@@ -14,6 +14,9 @@ const upgrades: Record<number, (db: IDBDatabase, tx: IDBTransaction) => void> = 
     const pages = db.createObjectStore('pages', { keyPath: 'id' });
     pages.createIndex('notebookId', 'notebookId');
     db.createObjectStore('settings', { keyPath: 'key' });
+  },
+  2: (db) => {
+    db.createObjectStore('folders', { keyPath: 'id' });
   },
 };
 
@@ -87,7 +90,8 @@ export async function write(
 
 export async function clearAll(): Promise<void> {
   const db = await openDb();
-  const tx = db.transaction(['notebooks', 'pages', 'settings'], 'readwrite');
+  const tx = db.transaction(['notebooks', 'pages', 'settings', 'folders'], 'readwrite');
+  tx.objectStore('folders').clear();
   tx.objectStore('notebooks').clear();
   tx.objectStore('pages').clear();
   tx.objectStore('settings').clear();
